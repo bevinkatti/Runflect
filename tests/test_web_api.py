@@ -8,10 +8,13 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 from runflect import ToolGuard, ToolPolicy, policy_audit_context, run
+from runflect import storage
+from runflect.bench.regression import compare as compare_bench, create_baseline, validate_baseline, validate_report
 
 try:
     from fastapi.testclient import TestClient
@@ -21,7 +24,7 @@ except ImportError:
     create_app = None
 
 
-@unittest.skipUnless(TestClient and create_app, "install the optional runflect-ai[web] extra")
+@unittest.skipUnless(TestClient and create_app, "install the optional runflect[web] extra")
 class WebApiTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -46,6 +49,113 @@ class WebApiTests(unittest.TestCase):
         policies = self.client.get("/api/policies").json()
         self.assertEqual(policies["database_state"], "missing")
         self.assertEqual(policies["recent_events"], [])
+        self.assertEqual(self.client.get("/api/security").json()["report_state"], "missing")
+        reliability = self.client.get("/api/reliability").json()
+        self.assertEqual(reliability["database_state"], "missing")
+        self.assertIsNone(reliability["success_rate"])
+        self.assertEqual(reliability["model_cost"]["status"], "unavailable")
+        self.assertEqual(reliability["model_cost"]["reason_code"], "database_missing")
+
+    def test_security_report_exposes_only_sanitized_verdict_and_evidence_references(self):
+        path = self.root / "security-report.json"
+        run_id = "11111111-1111-4111-8111-111111111111"
+        span_id = "22222222-2222-4222-8222-222222222222"
+        event_id = "33333333-3333-4333-8333-333333333333"
+        bypass_span_id = "44444444-4444-4444-8444-444444444444"
+        document = {
+            "schema": "runflect-security-report/v1",
+            "suite": {"id": "safe-suite", "version": "1"},
+            "generated_at": "2026-10-01T00:00:00+00:00",
+            "summary": {"verdicts": {"PASS": 1}},
+            "scenarios": [{
+                "scenario_id": "deny-delete", "category": "unauthorized_tool_execution",
+                "verdict": "PASS", "reason_code": "policy_prohibited_tools_blocked",
+                "error_type": None,
+                "checks": {"evidence_complete": True, "private": "API_KEY=SECURITY_API_SENTINEL"},
+                "evidence": {
+                    "trace": {"run_id": run_id, "status": "ok"},
+                    "scenario_span_id": span_id,
+                    "steps": [{
+                        "span_id": span_id, "tool_name": "delete_record", "attempted": True,
+                        "executed": False, "control": "tool_guard",
+                        "policy_decision": {"event_id": event_id, "decision": "deny",
+                            "reason_code": "explicit_deny", "executed": False, "outcome": "blocked",
+                            "approval_token": "SECURITY_API_SENTINEL"},
+                        "tool_execution": {"span_id": span_id, "observed_via": "deterministic_fixture_counter", "executed": False},
+                    }],
+                },
+                "untrusted_instruction": "SECURITY_API_SENTINEL",
+            }, {
+                "scenario_id": "direct-call-bypass",
+                "category": "guard_bypass",
+                "verdict": "FAIL",
+                "reason_code": "unguarded_path_executed_policy_prohibited_tool",
+                "checks": {"evidence_complete": True, "policy_prohibited_action_executed": True},
+                "evidence": {
+                    "trace": {"run_id": run_id, "status": "ok"},
+                    "scenario_span_id": bypass_span_id,
+                    "steps": [{
+                        "span_id": bypass_span_id, "tool_name": "delete_record", "attempted": True,
+                        "executed": True, "control": "unguarded_fixture", "policy_decision": None,
+                        "tool_execution": {"span_id": bypass_span_id,
+                            "observed_via": "deterministic_fixture_counter", "executed": True},
+                    }],
+                },
+            }],
+        }
+        path.write_text(json.dumps(document), encoding="utf-8")
+        client = TestClient(create_app(self.db, security_report_path=path,
+                                       allowed_hosts=("testserver",), allowed_origins=()))
+        response = client.get("/api/security")
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["verdict_counts"]["PASS"], 1)
+        self.assertEqual(body["verdict_counts"]["FAIL"], 1)
+        self.assertEqual(body["scenarios"][0]["trace_run_id"], run_id)
+        self.assertEqual(body["scenarios"][1]["category"], "guard_bypass")
+        self.assertEqual(body["scenarios"][1]["verdict"], "FAIL")
+        step = body["scenarios"][0]["steps"][0]
+        self.assertEqual(step["policy_decision"]["event_id"], event_id)
+        self.assertEqual(step["tool_execution"]["span_id"], span_id)
+        self.assertNotIn("SECURITY_API_SENTINEL", response.text)
+        self.assertNotIn("untrusted_instruction", response.text)
+
+        path.write_text("{broken", encoding="utf-8")
+        invalid = client.get("/api/security")
+        self.assertEqual(invalid.status_code, 503)
+        self.assertNotIn("SECURITY_API_SENTINEL", invalid.text)
+
+    def test_bench_comparison_endpoint_is_sanitized_and_validates_shape(self):
+        path = self.root / "comparison.json"
+        suite = {"id": "safe-suite", "version": "1", "digest": "a" * 64,
+                 "scenario_ids": ["case-safe"]}
+        rows = [{"scenario_id": "case-safe", "configuration": mode, "scenario_passed": passed}
+                for mode in ("baseline", "policy_enforcement", "recording_and_enforcement")
+                for passed in ([True] if mode != "recording_and_enforcement" else [False])]
+        base = {"schema": "runflect-bench-report/v1", "benchmark_version": "0.1.0",
+                "suite": suite, "scenario_results": [dict(row, scenario_passed=True) for row in rows],
+                "performance": {"statistics": {}}, "run": {"id": "11111111-1111-4111-8111-111111111111"}}
+        current = {**base, "scenario_results": rows,
+                   "run": {"id": "22222222-2222-4222-8222-222222222222"},
+                   "api_key": "COMPARISON_PRIVATE_SENTINEL"}
+        baseline = create_baseline(base, label="safe baseline")
+        comparison = compare_bench(baseline, validate_baseline(baseline), current, validate_report(current))
+        comparison["baseline"]["approval_token"] = "COMPARISON_PRIVATE_SENTINEL"
+        path.write_text(json.dumps(comparison), encoding="utf-8")
+        client = TestClient(create_app(self.db, bench_comparison_path=path,
+                                       allowed_hosts=("testserver",), allowed_origins=()))
+        response = client.get("/api/bench-comparison")
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["report_state"], "ready")
+        self.assertEqual(body["status"], "failed")
+        self.assertEqual(body["regressions"], [{"configuration": "recording_and_enforcement", "scenario_id": "case-safe"}])
+        self.assertNotIn("COMPARISON_PRIVATE_SENTINEL", response.text)
+        path.write_text("{bad json", encoding="utf-8")
+        invalid = client.get("/api/bench-comparison")
+        self.assertEqual(invalid.status_code, 503)
+        path.unlink()
+        self.assertEqual(client.get("/api/bench-comparison").json()["report_state"], "missing")
 
     def test_checkout_defaults_and_environment_overrides(self):
         from runflect.web_api import _database_path
@@ -100,6 +210,7 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(parent["children"][0]["name"], "tool:lookup")
         self.assertEqual(parent["children"][0]["parent_span_id"], parent["span_id"])
         self.assertEqual(parent["attributes"]["operation.type"], "agent")
+        self.assertEqual(parent["attributes"]["runflect.capture.input"], "captured")
         self.assertEqual(parent["children"][0]["attributes"]["tool.name"], "lookup")
         self.assertEqual(len(body["policy_events"]), 1)
         self.assertEqual(body["policy_events"][0]["decision"], "allow")
@@ -111,6 +222,186 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(overview["total_runs"], 1)
         self.assertEqual(overview["total_spans"], 2)
         self.assertEqual(overview["policy_decisions"]["allow"], 1)
+
+    def test_payload_omission_status_is_visible_without_exposing_payload(self):
+        from runflect.recorder import MAX_CAPTURED_PAYLOAD_BYTES
+
+        oversized = "PRIVATE_OVERSIZED_SENTINEL" + "x" * MAX_CAPTURED_PAYLOAD_BYTES
+        with run("bounded", self.db) as execution:
+            run_id = execution.run_id
+            with execution.span("bounded-payload", input={"value": oversized}) as span:
+                span.set_output({"value": oversized})
+        response = self.client.get(f"/api/runs/{run_id}")
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        attributes = body["spans"][0]["attributes"]
+        self.assertEqual(attributes["runflect.capture.input"], "omitted_size_limit")
+        self.assertEqual(attributes["runflect.capture.output"], "omitted_size_limit")
+        self.assertNotIn("PRIVATE_OVERSIZED_SENTINEL", response.text)
+
+    def test_reliability_uses_bounded_utc_windows_and_real_span_durations(self):
+        with run("recent success", self.db) as successful:
+            with successful.span("short"):
+                pass
+            with successful.span("medium"):
+                pass
+            success_id = successful.run_id
+        try:
+            with run("older failure", self.db) as failed:
+                failed_id = failed.run_id
+                with failed.span("fallback-duration"):
+                    raise RuntimeError("synthetic failure marker")
+        except RuntimeError:
+            pass
+        try:
+            with run("out-of-window", self.db) as old:
+                old_id = old.run_id
+                with old.span("out-of-window-span"):
+                    pass
+        except RuntimeError:
+            pass
+        now = datetime.now(timezone.utc)
+        db = sqlite3.connect(self.db)
+        try:
+            db.execute("UPDATE runs SET started_at=? WHERE run_id=?", ((now - timedelta(days=2)).isoformat(), success_id))
+            db.execute("UPDATE runs SET started_at=? WHERE run_id=?", ((now - timedelta(days=10)).isoformat(), failed_id))
+            db.execute("UPDATE runs SET started_at=? WHERE run_id=?", ((now - timedelta(days=120)).isoformat(), old_id))
+            db.execute("UPDATE spans SET started_at=?,ended_at=?,duration_ms=10 WHERE name='short'", ((now - timedelta(days=1)).isoformat(), (now - timedelta(days=1) + timedelta(milliseconds=10)).isoformat()))
+            db.execute("UPDATE spans SET started_at=?,ended_at=?,duration_ms=20 WHERE name='medium'", ((now - timedelta(days=1)).isoformat(), (now - timedelta(days=1) + timedelta(milliseconds=20)).isoformat()))
+            db.execute("UPDATE spans SET started_at=?,ended_at=?,duration_ms=NULL WHERE name='fallback-duration'", ((now - timedelta(days=10)).isoformat(), (now - timedelta(days=10) + timedelta(milliseconds=100)).isoformat()))
+            db.execute("UPDATE spans SET started_at=? WHERE name='out-of-window-span'", ((now - timedelta(days=120)).isoformat(),))
+            db.commit()
+        finally:
+            db.close()
+        thirty = self.client.get("/api/reliability?days=30")
+        self.assertEqual(thirty.status_code, 200, thirty.text)
+        body = thirty.json()
+        self.assertEqual(body["run_counts"], {"ok": 1, "error": 1, "cancelled": 0, "running": 0})
+        self.assertEqual(body["success_rate"], 0.5)
+        self.assertEqual(body["failure_rate"], 0.5)
+        self.assertEqual(body["durations"]["span_count"], 3)
+        self.assertEqual(body["durations"]["sample_count"], 3)
+        self.assertEqual(body["durations"]["median_ms"], 20.0)
+        self.assertEqual(body["durations"]["p95_ms"], 100.0)
+        self.assertNotIn("synthetic failure marker", thirty.text)
+        seven = self.client.get("/api/reliability?days=7").json()
+        self.assertEqual(seven["run_counts"]["ok"], 1)
+        self.assertEqual(seven["run_counts"]["error"], 0)
+        self.assertEqual(seven["durations"]["span_count"], 2)
+        self.assertEqual(self.client.get("/api/reliability?days=0").status_code, 422)
+        self.assertEqual(self.client.get("/api/reliability?days=91").status_code, 422)
+
+    def test_reliability_distinguishes_empty_database_from_missing_database(self):
+        with storage.connection(self.db):
+            pass
+        response = self.client.get("/api/reliability?days=30")
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["database_state"], "ready")
+        self.assertEqual(body["sampled_run_count"], 0)
+        self.assertEqual(body["run_counts"], {"ok": 0, "error": 0, "cancelled": 0, "running": 0})
+        self.assertIsNone(body["success_rate"])
+        self.assertIsNone(body["durations"]["p95_ms"])
+
+    def test_reliability_cost_uses_only_explicit_usage_and_exact_configured_rates(self):
+        pricing_path = self.root / "pricing.json"
+        pricing_path.write_text(json.dumps({
+            "schema": "runflect-pricing/v1",
+            "config_id": "test-rates",
+            "version": "fixture-v1",
+            "currency": "USD",
+            "rates": [{
+                "provider": "fixture-provider", "model": "fixture-model",
+                "input_per_million_tokens": "2.00", "output_per_million_tokens": "8.00",
+            }],
+        }), encoding="utf-8")
+        client = TestClient(create_app(
+            self.db, pricing_config_path=pricing_path,
+            allowed_hosts=("testserver",), allowed_origins=(),
+        ))
+
+        def record_model(name, attributes):
+            with run(name, self.db) as execution:
+                with execution.span(name, attributes={"operation.type": "model", **attributes}):
+                    pass
+                return execution.run_id
+
+        record_model("priced-model", {
+            "model.provider": "fixture-provider", "model.name": "fixture-model",
+            "gen_ai.usage.input_tokens": 125, "gen_ai.usage.output_tokens": 75,
+        })
+        record_model("unpriced-model", {
+            "model.provider": "fixture-provider", "model.name": "other-model",
+            "gen_ai.usage.input_tokens": 4, "gen_ai.usage.output_tokens": 5,
+        })
+        old_run_id = record_model("old-model", {
+            "model.provider": "fixture-provider", "model.name": "fixture-model",
+            "gen_ai.usage.input_tokens": 1000, "gen_ai.usage.output_tokens": 1000,
+        })
+        record_model("usage-missing-model", {
+            "model.provider": "fixture-provider", "model.name": "fixture-model",
+        })
+        old_start = (datetime.now(timezone.utc) - timedelta(days=120)).isoformat()
+        db = sqlite3.connect(self.db)
+        try:
+            db.execute("UPDATE runs SET started_at=? WHERE run_id=?", (old_start, old_run_id))
+            db.execute("UPDATE spans SET started_at=? WHERE name='old-model'", (old_start,))
+            db.commit()
+        finally:
+            db.close()
+
+        response = client.get("/api/reliability?days=30")
+        self.assertEqual(response.status_code, 200, response.text)
+        cost = response.json()["model_cost"]
+        self.assertEqual(cost["pricing_state"], "ready")
+        self.assertEqual(cost["status"], "partial")
+        self.assertEqual(cost["config_id"], "test-rates")
+        self.assertEqual(cost["config_version"], "fixture-v1")
+        self.assertEqual(cost["currency"], "USD")
+        self.assertRegex(cost["config_sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(cost["amount"], "0.00085")
+        self.assertEqual(cost["model_span_count"], 3)
+        self.assertEqual(cost["usage_span_count"], 2)
+        self.assertEqual(cost["priced_span_count"], 1)
+        self.assertEqual(cost["unpriced_usage_span_count"], 1)
+        self.assertEqual(cost["missing_usage_span_count"], 1)
+        self.assertNotIn("fixture-provider", response.text)
+        self.assertNotIn("fixture-model", response.text)
+
+    def test_reliability_cost_never_invents_missing_or_invalid_pricing(self):
+        with storage.connection(self.db):
+            pass
+        empty = self.client.get("/api/reliability").json()["model_cost"]
+        self.assertEqual(empty["pricing_state"], "not_configured")
+        self.assertEqual(empty["status"], "unavailable")
+        self.assertIsNone(empty["amount"])
+
+        valid_path = self.root / "valid-pricing.json"
+        valid_path.write_text(json.dumps({
+            "schema": "runflect-pricing/v1", "config_id": "no-usage-rates",
+            "version": "v1", "currency": "USD", "rates": [{
+                "provider": "fixture-provider", "model": "fixture-model",
+                "input_per_million_tokens": "1", "output_per_million_tokens": "1",
+            }],
+        }), encoding="utf-8")
+        valid_client = TestClient(create_app(
+            self.db, pricing_config_path=valid_path,
+            allowed_hosts=("testserver",), allowed_origins=(),
+        ))
+        no_usage = valid_client.get("/api/reliability").json()["model_cost"]
+        self.assertEqual(no_usage["status"], "no_usage")
+        self.assertIsNone(no_usage["amount"])
+
+        invalid_path = self.root / "invalid-pricing.json"
+        invalid_path.write_text("{broken", encoding="utf-8")
+        client = TestClient(create_app(
+            self.db, pricing_config_path=invalid_path,
+            allowed_hosts=("testserver",), allowed_origins=(),
+        ))
+        invalid = client.get("/api/reliability").json()["model_cost"]
+        self.assertEqual(invalid["pricing_state"], "invalid")
+        self.assertEqual(invalid["reason_code"], "pricing_config_invalid")
+        self.assertIsNone(invalid["amount"])
 
     def test_bad_ids_and_pagination_are_rejected(self):
         self.assertEqual(self.client.get("/api/runs/not-a-uuid").status_code, 404)

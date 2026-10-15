@@ -12,7 +12,11 @@ with run("support-answer", db_path) as execution:
         documents = ["Refunds are available within 30 days of purchase."]
         retrieval.set_output({"documents": documents, "count": len(documents)})
 
-    with execution.span("compose-answer", input={"question": "Can I get a refund?"}) as response:
+    with execution.span(
+        "compose-answer",
+        input={"question": "Can I get a refund?"},
+        component_id="file:examples/quickstart.py",
+    ) as response:
         answer = f"Yes. {documents[0]}"
         response.set_output({"answer": answer, "source_count": len(documents)})
 

@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from runflect import run
+from runflect.recorder import MAX_CAPTURED_PAYLOAD_BYTES, MAX_ERROR_MESSAGE_CHARS
 
 
 class RecorderTests(unittest.TestCase):
@@ -47,7 +48,7 @@ class RecorderTests(unittest.TestCase):
 
     def test_exceptions_are_recorded_and_propagated(self):
         with self.assertRaisesRegex(ValueError, "bad tool"):
-            with run("failed-run", self.db) as execution:
+            with run("failed-run", self.db, capture_error_messages=True) as execution:
                 with execution.span("tool"):
                     raise ValueError("bad tool")
         row = self.rows()[0]
@@ -59,6 +60,67 @@ class RecorderTests(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT status FROM runs").fetchone()[0], "error")
         finally:
             connection.close()
+
+    def test_error_messages_are_omitted_by_default(self):
+        marker = "api_key=embedded-secret-marker"
+        with self.assertRaisesRegex(ValueError, "embedded-secret-marker"):
+            with run("private-error", self.db) as execution:
+                with execution.span("tool"):
+                    raise ValueError(marker)
+        row = self.rows()[0]
+        self.assertEqual(row["error_type"], "ValueError")
+        self.assertIsNone(row["error_message"])
+
+    def test_payload_capture_has_a_byte_limit_and_safe_omission_metadata(self):
+        large = "x" * MAX_CAPTURED_PAYLOAD_BYTES
+        with run("bounded-payload", self.db) as execution:
+            with execution.span(
+                "bounded",
+                input={"nested": {"password": "input-secret"}, "oversized": large},
+            ) as span:
+                span.set_output({"oversized": large, "token": "output-secret"})
+        row = self.rows()[0]
+        attributes = json.loads(row["attributes_json"])
+        self.assertIsNone(row["input_json"])
+        self.assertIsNone(row["output_json"])
+        self.assertEqual(attributes["runflect.capture.input"], "omitted_size_limit")
+        self.assertEqual(attributes["runflect.capture.output"], "omitted_size_limit")
+        serialized = json.dumps(dict(row))
+        self.assertNotIn("input-secret", serialized)
+        self.assertNotIn("output-secret", serialized)
+
+    def test_recursive_payload_is_omitted_without_breaking_trace_capture(self):
+        recursive = []
+        recursive.append(recursive)
+        with run("recursive-payload", self.db) as execution:
+            with execution.span("safe-metadata", input=recursive, attributes={"operation.type": "tool"}):
+                pass
+        row = self.rows()[0]
+        attributes = json.loads(row["attributes_json"])
+        self.assertIsNone(row["input_json"])
+        self.assertEqual(attributes["runflect.capture.input"], "omitted_unserializable")
+        self.assertEqual(attributes["operation.type"], "tool")
+
+    def test_non_json_payload_is_omitted_without_stringifying_arbitrary_objects(self):
+        class SensitiveObject:
+            def __str__(self):
+                raise AssertionError("payload object must not be stringified")
+
+        with run("non-json-payload", self.db) as execution:
+            with execution.span("safe-metadata", input=SensitiveObject()):
+                pass
+        row = self.rows()[0]
+        attributes = json.loads(row["attributes_json"])
+        self.assertIsNone(row["input_json"])
+        self.assertEqual(attributes["runflect.capture.input"], "omitted_unserializable")
+
+    def test_explicit_error_message_capture_is_bounded(self):
+        message = "x" * (MAX_ERROR_MESSAGE_CHARS + 1)
+        with self.assertRaisesRegex(ValueError, "x+"):
+            with run("bounded-error", self.db, capture_error_messages=True) as execution:
+                with execution.span("tool"):
+                    raise ValueError(message)
+        self.assertIsNone(self.rows()[0]["error_message"])
 
     def test_trace_finish_failure_does_not_repeat_tool_side_effect(self):
         calls = []
@@ -100,6 +162,7 @@ class RecorderTests(unittest.TestCase):
                     "tool.call_id": ["malformed"],
                     "framework.version": "x" * 257,
                     "model.name": "sk-1234567890abcdefghijkl",
+                    "model.provider": "api_key=ATTRIBUTE-SECRET",
                 },
             ) as span:
                 span.set_attributes({"tool.call_id": "call-1"})
@@ -111,6 +174,7 @@ class RecorderTests(unittest.TestCase):
         self.assertNotIn("component.id", attributes)
         self.assertNotIn("framework.version", attributes)
         self.assertNotIn("model.name", attributes)
+        self.assertNotIn("model.provider", attributes)
         self.assertIn("visible-marker", row["input_json"])
 
     def test_explicit_component_attribution_is_optional_and_validated(self):

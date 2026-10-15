@@ -262,6 +262,38 @@ class ToolPolicyTests(unittest.TestCase):
                 guard.wrap("protected", lambda: calls.append("ran"))()
         self.assertEqual(calls, [])
 
+    def test_preexecution_audit_row_must_survive_database_triggers(self):
+        with storage.connection(self.db) as connection:
+            connection.execute(
+                """CREATE TRIGGER remove_new_policy_event AFTER INSERT ON policy_events
+                   BEGIN DELETE FROM policy_events WHERE event_id=NEW.event_id; END"""
+            )
+        calls = []
+        guard = ToolGuard(ToolPolicy("p", allowed_tools={"protected"}), db_path=self.db)
+        with self.assertRaises(AuditWriteError):
+            guard.wrap("protected", lambda: calls.append("ran"))()
+        self.assertEqual(calls, [])
+        self.assertEqual(self.events(), [])
+
+    def test_missing_final_audit_row_withholds_success_result(self):
+        calls = []
+
+        def deletes_its_audit_row():
+            connection = sqlite3.connect(self.db)
+            try:
+                connection.execute("DELETE FROM policy_events")
+                connection.commit()
+            finally:
+                connection.close()
+            calls.append("side effect")
+            return "must not be returned"
+
+        guard = ToolGuard(ToolPolicy("p", allowed_tools={"protected"}), db_path=self.db)
+        with self.assertRaises(AuditWriteError):
+            guard.wrap("protected", deletes_its_audit_row)()
+        self.assertEqual(calls, ["side effect"])
+        self.assertEqual(self.events(), [])
+
     def test_tool_exception_propagates_and_final_outcome_is_recorded(self):
         guard = ToolGuard(ToolPolicy("p", allowed_tools={"raises"}), db_path=self.db)
 

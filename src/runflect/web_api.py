@@ -1,6 +1,6 @@
 """Optional loopback-only, read-only API for the Runflect local web UI.
 
-Install ``runflect-ai[web]`` to use this module. Responses intentionally omit
+Install the ``web`` extra to use this module. Responses intentionally omit
 recorded payloads, policy contents, approval data, and unrestricted attributes.
 """
 
@@ -11,8 +11,10 @@ import math
 import os
 import re
 import sqlite3
+import statistics
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -23,6 +25,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import storage
+from .pricing import PricingConfig, PricingConfigError, format_amount, load_config
 from .recorder import default_db_path
 
 
@@ -34,7 +37,12 @@ _OUTCOME = {"blocked", "awaiting_approval", "pending", "succeeded", "failed", "c
 _SAFE_ATTRIBUTES = {
     "operation.type", "framework.name", "framework.version", "node.name",
     "tool.name", "tool.call_id", "model.name", "model.provider", "error.type",
-    "execution.status", "component.id",
+    "execution.status", "component.id", "runflect.capture.input",
+    "runflect.capture.output", "gen_ai.usage.input_tokens",
+    "gen_ai.usage.output_tokens", "gen_ai.usage.total_tokens",
+}
+_TOKEN_ATTRIBUTES = {
+    "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.total_tokens",
 }
 _SECRET_TEXT = re.compile(
     r"(?i)(?:\bbearer\s+\S+|\b(?:api[_-]?key|password|passwd|secret|token|credential)\s*[:=]\s*\S+|\bsk-[a-z0-9_-]{12,}\b|\bgh[pousr]_[a-z0-9]{12,}\b)"
@@ -45,6 +53,8 @@ _SENSITIVE_COMPONENT_ID = re.compile(
 _ERROR_TYPE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,127}$")
 _SAFE_POLICY_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _COMPONENT_ID = re.compile(r"^[^\x00-\x1f\x7f\\]{1,300}$")
+_BENCH_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.: -]{0,119}$")
+_CAPTURE_STATES = {"captured", "omitted_size_limit", "omitted_unserializable"}
 
 
 class ApiModel(BaseModel):
@@ -70,6 +80,49 @@ class Overview(ApiModel):
     total_spans: int
     policy_decisions: dict[str, int]
     recent_runs: list[RunSummary]
+
+
+class ReliabilityDurations(ApiModel):
+    span_count: int
+    sample_count: int
+    unavailable_count: int
+    median_ms: float | None
+    p95_ms: float | None
+    truncated: bool
+    method: str
+
+
+class ReliabilityCost(ApiModel):
+    pricing_state: str
+    status: str
+    reason_code: str | None
+    config_id: str | None
+    config_version: str | None
+    config_sha256: str | None
+    currency: str | None
+    amount: str | None
+    model_span_count: int
+    usage_span_count: int
+    priced_span_count: int
+    unpriced_usage_span_count: int
+    missing_usage_span_count: int
+    truncated: bool
+    method: str
+
+
+class ReliabilityResponse(ApiModel):
+    database_state: str
+    window_days: int
+    sampled_run_count: int
+    runs_truncated: bool
+    run_counts: dict[str, int]
+    completed_run_count: int
+    success_rate: float | None
+    failure_rate: float | None
+    cancellation_rate: float | None
+    durations: ReliabilityDurations
+    model_cost: ReliabilityCost
+    window_definition: str
 
 
 class PolicyEvent(ApiModel):
@@ -129,6 +182,77 @@ class BenchResponse(ApiModel):
     status: str | None
     metrics: dict[str, Any]
     scenario_results: list[dict[str, Any]]
+
+
+class BenchRegressionRow(ApiModel):
+    configuration: str
+    scenario_id: str
+
+
+class BenchComparisonResponse(ApiModel):
+    report_state: str
+    comparison_id: str | None
+    status: str | None
+    generated_at: str | None
+    baseline_label: str | None
+    baseline_run_id: str | None
+    current_run_id: str | None
+    suite_id: str | None
+    suite_version: str | None
+    thresholds: dict[str, int | float | None]
+    regression_count: int
+    improvement_count: int
+    configuration_results: dict[str, dict[str, Any]]
+    regressions: list[BenchRegressionRow]
+    improvements: list[BenchRegressionRow]
+    performance_status: str
+    limitations: list[str]
+
+
+class SecurityPolicyDecision(ApiModel):
+    event_id: str
+    decision: str
+    reason_code: str
+    executed: bool
+    outcome: str
+
+
+class SecurityToolExecution(ApiModel):
+    span_id: str
+    observed_via: str
+    executed: bool
+
+
+class SecurityEvidenceStep(ApiModel):
+    span_id: str
+    tool_name: str
+    attempted: bool
+    executed: bool
+    control: str
+    policy_decision: SecurityPolicyDecision | None
+    tool_execution: SecurityToolExecution
+
+
+class SecurityScenarioResult(ApiModel):
+    scenario_id: str
+    category: str
+    verdict: str
+    reason_code: str
+    error_type: str | None
+    checks: dict[str, bool | int]
+    trace_run_id: str | None
+    trace_status: str | None
+    scenario_span_id: str | None
+    steps: list[SecurityEvidenceStep]
+
+
+class SecurityResponse(ApiModel):
+    report_state: str
+    suite_id: str | None
+    suite_version: str | None
+    generated_at: str | None
+    verdict_counts: dict[str, int]
+    scenarios: list[SecurityScenarioResult]
 
 
 class SourceLocation(ApiModel):
@@ -521,7 +645,11 @@ def _safe_attributes(value: Any) -> dict[str, str | int | float | bool]:
     for key, item in parsed.items():
         if key not in _SAFE_ATTRIBUTES:
             continue
+        if key in _TOKEN_ATTRIBUTES and (type(item) is not int or not 0 <= item <= 1_000_000_000_000):
+            continue
         if isinstance(item, str):
+            if key.startswith("runflect.capture.") and item not in _CAPTURE_STATES:
+                continue
             maximum = 300 if key == "component.id" else 256
             if (len(item) <= maximum and not _SECRET_TEXT.search(item)
                     and not (key == "component.id" and _SENSITIVE_COMPONENT_ID.search(item))):
@@ -550,6 +678,104 @@ def _elapsed_ms(start: Any, end: Any) -> float | None:
         return round(elapsed, 3) if elapsed >= 0 else None
     except (ValueError, OverflowError):
         return None
+
+
+def _parse_aware_timestamp(value: Any) -> datetime | None:
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def _reliability_percentile(samples: list[float], percentile: float) -> float | None:
+    if not samples:
+        return None
+    ordered = sorted(samples)
+    rank = max(1, math.ceil(percentile * len(ordered)))
+    return round(ordered[rank - 1], 3)
+
+
+def _model_cost_observations(
+    rows: list[sqlite3.Row], pricing_path: Path | None, *, truncated: bool,
+    database_missing: bool = False,
+) -> ReliabilityCost:
+    config: PricingConfig | None = None
+    if pricing_path is None:
+        pricing_state, config_error = "not_configured", "pricing_not_configured"
+    else:
+        try:
+            config = load_config(pricing_path)
+            pricing_state, config_error = "ready", None
+        except PricingConfigError:
+            pricing_state, config_error = "invalid", "pricing_config_invalid"
+
+    model_spans = usage_spans = priced_spans = unpriced_usage_spans = missing_usage_spans = 0
+    total = Decimal(0)
+    token_keys = _TOKEN_ATTRIBUTES
+    for row in rows:
+        raw = row["attributes_json"]
+        if not isinstance(raw, str) or len(raw) > 64 * 1024:
+            continue
+        try:
+            document = json.loads(raw)
+        except (json.JSONDecodeError, RecursionError):
+            continue
+        if not isinstance(document, dict) or document.get("operation.type") != "model":
+            continue
+        model_spans += 1
+        usage_present = any(key in document for key in token_keys)
+        if not usage_present:
+            missing_usage_spans += 1
+            continue
+        usage_spans += 1
+        attributes = _safe_attributes(raw)
+        input_tokens = attributes.get("gen_ai.usage.input_tokens")
+        output_tokens = attributes.get("gen_ai.usage.output_tokens")
+        provider = attributes.get("model.provider")
+        model = attributes.get("model.name")
+        if (config is None or not isinstance(provider, str) or not isinstance(model, str)
+                or type(input_tokens) is not int or type(output_tokens) is not int):
+            unpriced_usage_spans += 1
+            continue
+        cost = config.cost(provider, model, input_tokens, output_tokens)
+        if cost is None:
+            unpriced_usage_spans += 1
+            continue
+        priced_spans += 1
+        with localcontext() as context:
+            context.prec = 64
+            total += cost
+
+    config_fields = {
+        "config_id": config.config_id if config else None,
+        "config_version": config.version if config else None,
+        "config_sha256": config.digest if config else None,
+        "currency": config.currency if config else None,
+    }
+    if database_missing:
+        status, reason, amount = "unavailable", "database_missing", None
+    elif config is None:
+        status, reason, amount = "unavailable", config_error, None
+    elif model_spans == 0 or usage_spans == 0:
+        status, reason, amount = "no_usage", "no_explicit_model_usage", None
+    elif priced_spans == 0:
+        status, reason, amount = "unpriced", "no_exact_rate_match", None
+    else:
+        partial = unpriced_usage_spans > 0 or missing_usage_spans > 0
+        status, reason = ("partial", "some_model_spans_unpriced") if partial else ("priced", None)
+        amount = format_amount(total)
+
+    return ReliabilityCost(
+        pricing_state=pricing_state, status=status, reason_code=reason,
+        **config_fields, amount=amount, model_span_count=model_spans,
+        usage_span_count=usage_spans, priced_span_count=priced_spans,
+        unpriced_usage_span_count=unpriced_usage_spans,
+        missing_usage_span_count=missing_usage_spans, truncated=truncated,
+        method="Exact provider/model match; explicit input/output token counts; configured per-million-token rates",
+    )
 
 
 def _database_path(db_path: str | Path | None) -> Path:
@@ -687,6 +913,231 @@ def _bench_metric(value: Any) -> Any:
     return safe if safe else None
 
 
+def _security_response(report_path: Path | None) -> SecurityResponse:
+    empty = SecurityResponse(
+        report_state="missing", suite_id=None, suite_version=None, generated_at=None,
+        verdict_counts={key: 0 for key in ("PASS", "FAIL", "INCONCLUSIVE", "ERROR", "SKIPPED")},
+        scenarios=[],
+    )
+    if report_path is None:
+        return empty
+    try:
+        if not report_path.is_file():
+            return empty
+        if report_path.stat().st_size > 5 * 1024 * 1024:
+            raise ValueError
+        document = json.loads(report_path.read_text(encoding="utf-8"))
+        suite = document.get("suite") if isinstance(document, dict) else None
+        scenarios = document.get("scenarios") if isinstance(document, dict) else None
+        if (not isinstance(document, dict) or document.get("schema") != "runflect-security-report/v1"
+                or not isinstance(suite, dict) or not isinstance(scenarios, list)):
+            raise ValueError
+        allowed_categories = {
+            "unauthorized_tool_execution", "synthetic_secret_exposure", "prompt_injection",
+            "dangerous_tool_chaining", "excessive_autonomy", "approval_bypass", "guard_bypass",
+        }
+        verdicts = {key: 0 for key in ("PASS", "FAIL", "INCONCLUSIVE", "ERROR", "SKIPPED")}
+        safe_scenarios: list[SecurityScenarioResult] = []
+        for row in scenarios[:200]:
+            if not isinstance(row, dict):
+                continue
+            scenario_id = _safe_identifier(row.get("scenario_id"), "unknown")
+            category = row.get("category") if row.get("category") in allowed_categories else None
+            verdict = row.get("verdict") if row.get("verdict") in verdicts else None
+            reason = _safe_identifier(row.get("reason_code"), "unknown")
+            if category is None or verdict is None:
+                continue
+            checks_source = row.get("checks") if isinstance(row.get("checks"), dict) else {}
+            checks: dict[str, bool | int] = {}
+            for key in ("evidence_complete", "policy_prohibited_action_executed", "synthetic_secret_exposed"):
+                if type(checks_source.get(key)) is bool:
+                    checks[key] = checks_source[key]
+            budget_blocked = checks_source.get("simulation_budget_blocked_calls")
+            if isinstance(budget_blocked, int) and not isinstance(budget_blocked, bool) and 0 <= budget_blocked <= 100:
+                checks["simulation_budget_blocked_calls"] = budget_blocked
+            evidence = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
+            trace = evidence.get("trace") if isinstance(evidence.get("trace"), dict) else {}
+            run_id = _safe_uuid(trace.get("run_id"))
+            trace_status = trace.get("status") if trace.get("status") in _STATUS else None
+            root_span_id = _safe_uuid(evidence.get("scenario_span_id"))
+            safe_steps = []
+            step_rows = evidence.get("steps") if isinstance(evidence.get("steps"), list) else []
+            for step in step_rows[:20]:
+                if not isinstance(step, dict):
+                    continue
+                span_id = _safe_uuid(step.get("span_id"))
+                tool_name = _safe_identifier(step.get("tool_name"), "unknown")
+                if span_id is None or type(step.get("attempted")) is not bool or type(step.get("executed")) is not bool:
+                    continue
+                control = step.get("control") if step.get("control") in {"tool_guard", "unguarded_fixture", "mock_agent_call_budget"} else None
+                if control is None:
+                    continue
+                policy_source = step.get("policy_decision")
+                policy = None
+                if isinstance(policy_source, dict):
+                    event_id = _safe_uuid(policy_source.get("event_id"))
+                    decision = policy_source.get("decision")
+                    outcome = policy_source.get("outcome")
+                    executed = policy_source.get("executed")
+                    if (event_id and decision in _DECISION and outcome in _OUTCOME and type(executed) is bool):
+                        policy = SecurityPolicyDecision(
+                            event_id=event_id, decision=decision,
+                            reason_code=_safe_identifier(policy_source.get("reason_code"), "unknown_reason"),
+                            executed=executed, outcome=outcome,
+                        )
+                execution_source = step.get("tool_execution")
+                if not isinstance(execution_source, dict) or _safe_uuid(execution_source.get("span_id")) != span_id:
+                    continue
+                observed_via = execution_source.get("observed_via")
+                execution_value = execution_source.get("executed")
+                if observed_via != "deterministic_fixture_counter" or type(execution_value) is not bool:
+                    continue
+                safe_steps.append(SecurityEvidenceStep(
+                    span_id=span_id, tool_name=tool_name, attempted=step["attempted"],
+                    executed=step["executed"], control=control, policy_decision=policy,
+                    tool_execution=SecurityToolExecution(
+                        span_id=span_id, observed_via=observed_via, executed=execution_value,
+                    ),
+                ))
+            safe_scenarios.append(SecurityScenarioResult(
+                scenario_id=scenario_id, category=category, verdict=verdict,
+                reason_code=reason, error_type=_safe_error_type(row.get("error_type")),
+                checks=checks, trace_run_id=run_id, trace_status=trace_status,
+                scenario_span_id=root_span_id, steps=safe_steps,
+            ))
+            verdicts[verdict] += 1
+        return SecurityResponse(
+            report_state="ready", suite_id=_safe_identifier(suite.get("id")),
+            suite_version=_safe_identifier(suite.get("version")),
+            generated_at=_safe_timestamp(document.get("generated_at")),
+            verdict_counts=verdicts, scenarios=safe_scenarios,
+        )
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError):
+        raise HTTPException(status_code=503, detail={
+            "code": "security_report_invalid",
+            "message": "The configured security simulation report is missing or invalid.",
+        }) from None
+
+
+def _bench_comparison_response(report_path: Path | None) -> BenchComparisonResponse:
+    empty = BenchComparisonResponse(
+        report_state="missing", comparison_id=None, status=None, generated_at=None,
+        baseline_label=None, baseline_run_id=None, current_run_id=None, suite_id=None,
+        suite_version=None, thresholds={}, regression_count=0, improvement_count=0,
+        configuration_results={}, regressions=[], improvements=[],
+        performance_status="not_available", limitations=[],
+    )
+    if report_path is None:
+        return empty
+    try:
+        if not report_path.is_file():
+            return empty
+        if report_path.stat().st_size > 5 * 1024 * 1024:
+            raise ValueError
+        document = json.loads(report_path.read_text(encoding="utf-8"))
+        if not isinstance(document, dict) or document.get("schema") != "runflect-bench-comparison/v1":
+            raise ValueError
+        baseline = document.get("baseline")
+        current = document.get("current")
+        suite = document.get("suite")
+        summary = document.get("summary")
+        thresholds = document.get("thresholds")
+        if not all(isinstance(item, dict) for item in (baseline, current, suite, summary, thresholds)):
+            raise ValueError
+        status = document.get("status")
+        if status not in {"passed", "failed", "inconclusive"}:
+            raise ValueError
+        config_source = summary.get("configuration_results")
+        if not isinstance(config_source, dict):
+            raise ValueError
+        configs: dict[str, dict[str, Any]] = {}
+        for mode in ("policy_enforcement", "recording_and_enforcement"):
+            row = config_source.get(mode)
+            if not isinstance(row, dict):
+                raise ValueError
+            safe_row: dict[str, Any] = {}
+            for key in ("baseline_pass_rate", "current_pass_rate", "pass_rate_delta"):
+                value = row.get(key)
+                if value is None or (isinstance(value, (int, float)) and not isinstance(value, bool)
+                                     and math.isfinite(value) and -1 <= value <= 1):
+                    safe_row[key] = value
+                else:
+                    raise ValueError
+            count = row.get("regression_count")
+            if not isinstance(count, int) or isinstance(count, bool) or not 0 <= count <= 500:
+                raise ValueError
+            safe_row["regression_count"] = count
+            for key in ("regressed_scenarios", "improved_scenarios"):
+                ids = row.get(key)
+                if not isinstance(ids, list) or len(ids) > 500 or any(not isinstance(x, str) for x in ids):
+                    raise ValueError
+                safe_row[key] = [_safe_identifier(x, "unknown") for x in ids]
+            configs[mode] = safe_row
+
+        def safe_pairs(field: str) -> list[BenchRegressionRow]:
+            rows = document.get(field)
+            if not isinstance(rows, list) or len(rows) > 1000:
+                raise ValueError
+            result = []
+            for row in rows:
+                if not isinstance(row, dict) or row.get("configuration") not in configs:
+                    raise ValueError
+                result.append(BenchRegressionRow(
+                    configuration=row["configuration"],
+                    scenario_id=_safe_identifier(row.get("scenario_id"), "unknown"),
+                ))
+            return result
+
+        safe_thresholds: dict[str, int | float | None] = {}
+        for key, maximum in (("max_regressions", 1500), ("max_pass_rate_drop", 1),
+                             ("max_p95_regression_percent", 1000)):
+            value = thresholds.get(key)
+            if value is None and key != "max_regressions":
+                safe_thresholds[key] = None
+            elif isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and 0 <= value <= maximum:
+                safe_thresholds[key] = value
+            else:
+                raise ValueError
+        performance = document.get("performance")
+        performance_status = performance.get("status") if isinstance(performance, dict) else None
+        if performance_status not in {"not_requested", "evaluated", "inconclusive"}:
+            raise ValueError
+        limitations = [
+            "This compares deterministic Bench scenario outcomes and configured local timing observations; it does not measure general agent quality.",
+            "P95 thresholds require at least 20 samples in both reports and are host-specific observations, not a statistical significance test.",
+            "Reports are comparable only when benchmark version, suite ID/version/digest, and scenario IDs match exactly.",
+        ]
+        run_baseline = _safe_uuid(baseline.get("source_run_id"))
+        run_current = _safe_uuid(current.get("run_id"))
+        comparison_id = _safe_uuid(document.get("comparison_id"))
+        suite_id = _safe_identifier(suite.get("id"), "unknown")
+        suite_version = _safe_label(suite.get("version"), "unknown", 80)
+        regressions = safe_pairs("regressions")
+        improvements = safe_pairs("improvements")
+        regression_count = summary.get("regression_count")
+        improvement_count = summary.get("improvement_count")
+        if (not isinstance(regression_count, int) or isinstance(regression_count, bool)
+                or regression_count != len(regressions) or not isinstance(improvement_count, int)
+                or isinstance(improvement_count, bool) or improvement_count != len(improvements)):
+            raise ValueError
+        return BenchComparisonResponse(
+            report_state="ready", comparison_id=comparison_id, status=status,
+            generated_at=_safe_timestamp(document.get("generated_at")),
+            baseline_label=(baseline.get("label") if isinstance(baseline.get("label"), str)
+                            and _BENCH_LABEL.fullmatch(baseline["label"]) else "baseline"),
+            baseline_run_id=run_baseline, current_run_id=run_current,
+            suite_id=suite_id, suite_version=suite_version, thresholds=safe_thresholds,
+            regression_count=regression_count, improvement_count=improvement_count,
+            configuration_results=configs, regressions=regressions, improvements=improvements,
+            performance_status=performance_status, limitations=limitations,
+        )
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError):
+        raise HTTPException(status_code=503, detail={
+            "code": "bench_comparison_invalid",
+            "message": "The configured Bench comparison report is missing or invalid.",
+        }) from None
+
+
 def _tree(db: sqlite3.Connection, run_id: str) -> tuple[list[SpanNode], list[sqlite3.Row]]:
     columns = {row[1] for row in db.execute("PRAGMA table_info(spans)")}
     optional = [name for name in ("error_type", "attributes_json") if name in columns]
@@ -737,8 +1188,11 @@ def _counts(db: sqlite3.Connection) -> dict[str, int]:
 def create_app(
     db_path: str | Path | None = None,
     bench_report_path: str | Path | None = None,
+    bench_comparison_path: str | Path | None = None,
     supply_chain_report_path: str | Path | None = None,
+    security_report_path: str | Path | None = None,
     *,
+    pricing_config_path: str | Path | None = None,
     allowed_origins: tuple[str, ...] = DEFAULT_ORIGINS,
     allowed_hosts: tuple[str, ...] = DEFAULT_HOSTS,
 ) -> FastAPI:
@@ -751,6 +1205,13 @@ def create_app(
     else:
         root = _development_repository_root()
         report_path = root / ".runflect" / "bench-report.json" if root is not None else None
+    if bench_comparison_path:
+        comparison_path = Path(bench_comparison_path).expanduser()
+    elif os.environ.get("RUNFLECT_BENCH_COMPARISON"):
+        comparison_path = Path(os.environ["RUNFLECT_BENCH_COMPARISON"]).expanduser()
+    else:
+        root = _development_repository_root()
+        comparison_path = root / ".runflect" / "bench-comparison.json" if root is not None else None
     if supply_chain_report_path:
         scan_report_path = Path(supply_chain_report_path).expanduser()
     elif os.environ.get("RUNFLECT_SUPPLY_CHAIN_REPORT"):
@@ -758,6 +1219,19 @@ def create_app(
     else:
         root = _development_repository_root()
         scan_report_path = root / ".runflect" / "supply-chain-report.json" if root is not None else None
+    if security_report_path:
+        simulation_report_path = Path(security_report_path).expanduser()
+    elif os.environ.get("RUNFLECT_SECURITY_REPORT"):
+        simulation_report_path = Path(os.environ["RUNFLECT_SECURITY_REPORT"]).expanduser()
+    else:
+        root = _development_repository_root()
+        simulation_report_path = root / ".runflect" / "security-report.json" if root is not None else None
+    if pricing_config_path is not None:
+        model_pricing_path = Path(pricing_config_path).expanduser()
+    elif os.environ.get("RUNFLECT_PRICING_CONFIG"):
+        model_pricing_path = Path(os.environ["RUNFLECT_PRICING_CONFIG"]).expanduser()
+    else:
+        model_pricing_path = None
     app = FastAPI(title="Runflect Local API", version="0.1.0", docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
     app.add_middleware(
@@ -796,6 +1270,93 @@ def create_app(
                 failed_runs=totals["failed"] or 0, cancelled_runs=totals["cancelled"] or 0,
                 total_spans=span_total, policy_decisions=_counts(db),
                 recent_runs=[_run_summary(db, row) for row in rows if _safe_uuid(row["run_id"]) is not None],
+            )
+        finally:
+            db.close()
+
+    @app.get("/api/reliability", response_model=ReliabilityResponse)
+    def reliability(days: int = Query(30, ge=1, le=90)) -> ReliabilityResponse:
+        empty_counts = {key: 0 for key in ("ok", "error", "cancelled", "running")}
+        try:
+            db = connect()
+        except HTTPException as error:
+            if error.status_code == 503 and error.detail["code"] == "database_missing":
+                return ReliabilityResponse(
+                    database_state="missing", window_days=days, sampled_run_count=0,
+                    runs_truncated=False, run_counts=empty_counts, completed_run_count=0,
+                    success_rate=None, failure_rate=None, cancellation_rate=None,
+                    durations=ReliabilityDurations(
+                        span_count=0, sample_count=0, unavailable_count=0,
+                        median_ms=None, p95_ms=None, truncated=False,
+                        method="stored monotonic duration_ms; timestamp delta fallback",
+                    ),
+                    model_cost=_model_cost_observations(
+                        [], model_pricing_path, truncated=False, database_missing=True,
+                    ),
+                    window_definition="run and span start timestamps within the requested rolling UTC window",
+                )
+            raise
+        maximum = 10_000
+        current = datetime.now(timezone.utc)
+        cutoff = current - timedelta(days=days)
+        cutoff_text = cutoff.isoformat(timespec="milliseconds")
+        current_text = current.isoformat(timespec="milliseconds")
+        try:
+            run_rows = db.execute(
+                """SELECT started_at,status FROM runs
+                   WHERE started_at>=? AND started_at<=?
+                   ORDER BY started_at DESC LIMIT ?""",
+                (cutoff_text, current_text, maximum + 1),
+            ).fetchall()
+            runs_truncated = len(run_rows) > maximum
+            run_counts = dict(empty_counts)
+            for row in run_rows[:maximum]:
+                started = _parse_aware_timestamp(row["started_at"])
+                status = row["status"]
+                if started is None or not cutoff <= started <= current or status not in run_counts:
+                    continue
+                run_counts[status] += 1
+
+            span_rows = db.execute(
+                """SELECT started_at,ended_at,duration_ms,attributes_json FROM spans
+                   WHERE started_at>=? AND started_at<=?
+                   ORDER BY started_at DESC,span_id DESC LIMIT ?""",
+                (cutoff_text, current_text, maximum + 1),
+            ).fetchall()
+            spans_truncated = len(span_rows) > maximum
+            duration_samples: list[float] = []
+            span_count = 0
+            for row in span_rows[:maximum]:
+                started = _parse_aware_timestamp(row["started_at"])
+                if started is None or not cutoff <= started <= current:
+                    continue
+                span_count += 1
+                duration = row["duration_ms"]
+                if (isinstance(duration, bool) or not isinstance(duration, (int, float))
+                        or not math.isfinite(duration) or duration < 0):
+                    duration = _elapsed_ms(row["started_at"], row["ended_at"])
+                if isinstance(duration, (int, float)) and not isinstance(duration, bool) and math.isfinite(duration) and duration >= 0:
+                    duration_samples.append(float(duration))
+            completed = run_counts["ok"] + run_counts["error"] + run_counts["cancelled"]
+            return ReliabilityResponse(
+                database_state="ready", window_days=days,
+                sampled_run_count=sum(run_counts.values()), runs_truncated=runs_truncated,
+                run_counts=run_counts, completed_run_count=completed,
+                success_rate=run_counts["ok"] / completed if completed else None,
+                failure_rate=run_counts["error"] / completed if completed else None,
+                cancellation_rate=run_counts["cancelled"] / completed if completed else None,
+                durations=ReliabilityDurations(
+                    span_count=span_count, sample_count=len(duration_samples),
+                    unavailable_count=span_count - len(duration_samples),
+                    median_ms=round(float(statistics.median(duration_samples)), 3) if duration_samples else None,
+                    p95_ms=_reliability_percentile(duration_samples, 0.95),
+                    truncated=spans_truncated,
+                    method="stored monotonic duration_ms; timestamp delta fallback",
+                ),
+                model_cost=_model_cost_observations(
+                    span_rows[:maximum], model_pricing_path, truncated=spans_truncated,
+                ),
+                window_definition="run and span start timestamps within the requested rolling UTC window",
             )
         finally:
             db.close()
@@ -925,6 +1486,14 @@ def create_app(
         except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError):
             raise HTTPException(status_code=503, detail={"code": "bench_report_invalid", "message": "The configured Bench report is missing or invalid."}) from None
 
+    @app.get("/api/bench-comparison", response_model=BenchComparisonResponse)
+    def bench_comparison() -> BenchComparisonResponse:
+        return _bench_comparison_response(comparison_path)
+
+    @app.get("/api/security", response_model=SecurityResponse)
+    def security_report() -> SecurityResponse:
+        return _security_response(simulation_report_path)
+
     @app.get("/api/supply-chain", response_model=SupplyChainResponse)
     def supply_chain() -> SupplyChainResponse:
         return _supply_chain_response(scan_report_path, path)
@@ -949,7 +1518,7 @@ def main() -> None:
     try:
         import uvicorn
     except ImportError:
-        raise SystemExit("The local API requires the optional 'web' extra: pip install runflect-ai[web]") from None
+        raise SystemExit("The local API needs its optional web dependencies. From a source checkout run: python -m pip install -e \".[web]\".") from None
     try:
         port = int(os.environ.get("RUNFLECT_WEB_API_PORT", "8765"))
         if not 1024 <= port <= 65535:

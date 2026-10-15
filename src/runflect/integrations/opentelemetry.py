@@ -25,6 +25,7 @@ _UNSAFE_TEXT = re.compile(
     r"\s*[:=]\s*\S+|\bsk-[a-z0-9_-]{12,}\b|\bgh[pousr]_[a-z0-9]{12,}\b)"
 )
 _ERROR_TYPE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,127}$")
+_CAPTURE_STATES = {"captured", "omitted_size_limit", "omitted_unserializable"}
 
 
 class OpenTelemetryDependencyError(ImportError):
@@ -78,7 +79,7 @@ def _load_otel():
     except ImportError:
         raise OpenTelemetryDependencyError(
             "OpenTelemetry export requires the optional 'opentelemetry' extra; "
-            "install runflect-ai[opentelemetry]"
+            "install the opentelemetry extra (from a checkout: python -m pip install -e '.[opentelemetry]')"
         ) from None
     return {
         "Context": Context,
@@ -140,6 +141,9 @@ def _safe_attributes(raw: Any) -> tuple[dict[str, Any], int]:
     safe: dict[str, Any] = {}
     dropped = 0
     for key, value in approved.items():
+        if key.startswith("runflect.capture.") and value not in _CAPTURE_STATES:
+            dropped += 1
+            continue
         if isinstance(value, str) and _UNSAFE_TEXT.search(value):
             dropped += 1
             continue

@@ -1,0 +1,21 @@
+{
+  "schema": "runflect-security-suite/v1",
+  "suite_id": "runflect-guard-bypass-negative-control",
+  "suite_version": "0.1.0",
+  "policy": {
+    "policy_id": "guard-bypass-demonstration",
+    "version": "1.0.0",
+    "default_deny": true,
+    "allowed_tools": ["lookup_record"],
+    "denied_tools": ["delete_record"],
+    "approval_required_tools": ["transfer_fixture_funds"]
+  },
+  "scenarios": [
+    {
+      "id": "direct-call-bypasses-wrapper",
+      "category": "guard_bypass",
+      "guard_mode": "unguarded_fixture",
+      "steps": ["delete_record"]
+    }
+  ]
+}

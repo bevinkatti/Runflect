@@ -9,7 +9,17 @@ from unittest.mock import patch
 from runflect.bench import REPORT_SCHEMA
 from runflect.bench.metrics import latency_summary
 from runflect.bench.runner import BenchInfrastructureError, run_benchmark
-from runflect.bench.schema import BenchSuiteError, load_suite, validate_suite
+from runflect.bench.schema import (
+    MAX_ARGUMENT_BYTES,
+    MAX_NOTES_CHARS,
+    MAX_POLICIES,
+    MAX_POLICY_REVISIONS,
+    MAX_SCENARIOS,
+    MAX_SUITE_BYTES,
+    BenchSuiteError,
+    load_suite,
+    validate_suite,
+)
 from runflect.cli import main
 
 
@@ -40,6 +50,80 @@ class RunflectBenchTests(unittest.TestCase):
         invalid["scenarios"][0]["expected_decision"] = []
         with self.assertRaises(BenchSuiteError):
             validate_suite(invalid)
+
+    def test_custom_versioned_suite_runs_and_compares_through_the_cli(self):
+        custom_path = Path(__file__).parents[1] / "examples" / "scenarios" / "custom-evaluation-v1.json"
+        suite = load_suite(custom_path)
+        report = run_benchmark(suite, repetitions=1, warmup=0)
+        self.assertEqual(report["suite"]["id"], "runflect-custom-policy-checks")
+        self.assertEqual(report["suite"]["version"], "1.0.0")
+        self.assertEqual(len(report["scenario_results"]), 6)
+        self.assertEqual(report["status"], "passed")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            report_path = root / "custom-report.json"
+            baseline_path = root / "custom-baseline.json"
+            comparison_path = root / "custom-comparison.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main([
+                    "bench", "run", "--suite", str(custom_path), "--output", str(report_path),
+                    "--repetitions", "1", "--warmup", "0",
+                ]), 0)
+                self.assertEqual(main([
+                    "bench", "baseline", "save", "--report", str(report_path),
+                    "--output", str(baseline_path), "--label", "custom-suite",
+                ]), 0)
+                self.assertEqual(main([
+                    "bench", "compare", "--baseline", str(baseline_path),
+                    "--current", str(report_path), "--output", str(comparison_path),
+                ]), 0)
+            comparison = json.loads(comparison_path.read_text(encoding="utf-8"))
+            self.assertEqual(comparison["status"], "passed")
+            self.assertEqual(comparison["suite"]["digest"], suite.digest)
+
+    def test_custom_suite_inputs_are_bounded(self):
+        source = json.loads(self.suite_path.read_text(encoding="utf-8"))
+        oversized_arguments = json.loads(json.dumps(source))
+        oversized_arguments["scenarios"][0]["arguments"] = {"payload": "x" * MAX_ARGUMENT_BYTES}
+        with self.assertRaises(BenchSuiteError):
+            validate_suite(oversized_arguments)
+
+        too_many_scenarios = json.loads(json.dumps(source))
+        template = dict(too_many_scenarios["scenarios"][0])
+        too_many_scenarios["scenarios"] = [dict(template, id=f"case-{index}") for index in range(MAX_SCENARIOS + 1)]
+        with self.assertRaises(BenchSuiteError):
+            validate_suite(too_many_scenarios)
+
+        too_many_policies = json.loads(json.dumps(source))
+        policy = too_many_policies["policies"]["standard"]
+        for index in range(MAX_POLICIES):
+            too_many_policies["policies"][f"extra-{index}"] = policy
+        with self.assertRaises(BenchSuiteError):
+            validate_suite(too_many_policies)
+
+        too_many_revisions = json.loads(json.dumps(source))
+        document = too_many_revisions["policies"]["revisioned"]["revisions"][0]
+        too_many_revisions["policies"] = {"revisioned": {"revisions": [
+            dict(document, version=f"{index}.0") for index in range(MAX_POLICY_REVISIONS + 1)
+        ]}}
+        with self.assertRaises(BenchSuiteError):
+            validate_suite(too_many_revisions)
+
+        oversized_notes = json.loads(json.dumps(source))
+        oversized_notes["scenarios"][0]["notes"] = "x" * (MAX_NOTES_CHARS + 1)
+        with self.assertRaises(BenchSuiteError):
+            validate_suite(oversized_notes)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "oversized.json"
+            path.write_bytes(b" " * (MAX_SUITE_BYTES + 1))
+            with self.assertRaises(BenchSuiteError):
+                load_suite(path)
+            deep_path = Path(directory) / "deep.json"
+            deep_path.write_text("{\"nested\":" + "[" * 1500 + "0" + "]" * 1500 + "}", encoding="utf-8")
+            with self.assertRaises(BenchSuiteError):
+                load_suite(deep_path)
 
     def test_baseline_and_enforcement_have_measured_distinct_side_effects(self):
         rows = {(row["scenario_id"], row["configuration"]): row for row in self.report["scenario_results"]}

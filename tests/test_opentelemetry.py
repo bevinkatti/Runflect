@@ -65,7 +65,9 @@ class OpenTelemetryExportTests(unittest.TestCase):
         self.assertEqual(span.name, "lookup")
         self.assertEqual(span.context.trace_id, int(execution.run_id.replace("-", ""), 16))
         self.assertEqual(span.status.status_code, StatusCode.OK)
-        self.assertGreater(span.end_time, span.start_time)
+        # Recorder timestamps are stored at millisecond precision, so a very short
+        # span can legitimately map to a zero-duration OpenTelemetry span.
+        self.assertGreaterEqual(span.end_time, span.start_time)
         self.assertEqual(span.attributes["operation.type"], "tool")
         self.assertNotIn("unapproved.secret", span.attributes)
         self.assertNotIn("api_key", span.attributes)
@@ -126,6 +128,8 @@ class OpenTelemetryExportTests(unittest.TestCase):
                     "operation.type": "tool",
                     "tool.name": "api_key=ATTRIBUTE-SECRET",
                     "extra": "credential=UNKNOWN-SECRET",
+                    "runflect.capture.input": "captured",
+                    "runflect.capture.output": "captured",
                 }), span.span_id),
             )
             db.commit()
@@ -140,6 +144,8 @@ class OpenTelemetryExportTests(unittest.TestCase):
         ):
             self.assertNotIn(secret, serialized)
         self.assertEqual(exporter.spans[0].attributes["operation.type"], "tool")
+        self.assertEqual(exporter.spans[0].attributes["runflect.capture.input"], "captured")
+        self.assertEqual(exporter.spans[0].attributes["runflect.capture.output"], "captured")
         self.assertGreaterEqual(result.dropped_metadata_count, 2)
 
     def test_malformed_optional_metadata_is_omitted_but_trace_exports(self):
@@ -168,7 +174,7 @@ class OpenTelemetryExportTests(unittest.TestCase):
             ),
         ):
             original_import = builtins.__import__
-            with self.assertRaisesRegex(OpenTelemetryDependencyError, r"install runflect-ai\[opentelemetry\]"):
+            with self.assertRaisesRegex(OpenTelemetryDependencyError, r"install the opentelemetry extra"):
                 export_trace("00000000-0000-0000-0000-000000000001", MemoryExporter(), db_path=self.db)
 
     def test_core_recording_imports_without_open_telemetry(self):

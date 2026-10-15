@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 from runflect import run
 from runflect.cli import main as cli_main
@@ -17,6 +18,7 @@ HAS_LANGGRAPH = importlib.util.find_spec("langgraph") is not None
 if HAS_LANGGRAPH:
     from langchain_core.tools import tool
     from langchain_core.runnables import RunnableConfig
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
     from langgraph.graph import END, START, StateGraph
     from runflect.integrations.langgraph import (
         AsyncLangGraphCallbackHandler,
@@ -29,7 +31,7 @@ if HAS_LANGGRAPH:
     from typing import TypedDict
 
 
-@unittest.skipUnless(HAS_LANGGRAPH, "install the optional runflect-ai[langgraph] extra")
+@unittest.skipUnless(HAS_LANGGRAPH, "install the optional runflect[langgraph] extra")
 class LangGraphIntegrationTests(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
@@ -213,6 +215,165 @@ class LangGraphIntegrationTests(unittest.TestCase):
         tool_attrs = json.loads(tool_row["attributes_json"])
         self.assertEqual(tool_attrs["tool.call_id"], "call-123")
         self.assertNotIn("secret", repr(tool_attrs))
+
+    def test_chat_model_callback_records_explicit_usage_without_prompts_or_outputs(self):
+        prompt = "PRIVATE_MODEL_PROMPT_SENTINEL"
+        response_text = "PRIVATE_MODEL_RESPONSE_SENTINEL"
+        with run("model-callback", self.db) as execution:
+            with execution.span("root") as root:
+                handler = LangGraphCallbackHandler(
+                    execution, root.span_id, capture_inputs=False, capture_outputs=False
+                )
+                callback_id = uuid.uuid4()
+                handler.on_chat_model_start(
+                    {"name": "FixtureChatModel"}, [[{"role": "user", "content": prompt}]],
+                    run_id=callback_id, invocation_params={"model": "fixture-model", "provider": "fixture-provider"},
+                )
+                response = SimpleNamespace(
+                    generations=[[SimpleNamespace(message=SimpleNamespace(
+                        content=response_text,
+                        usage_metadata={"input_tokens": 11, "output_tokens": 7, "total_tokens": 18},
+                    ))]],
+                    llm_output=None,
+                )
+                handler.on_llm_end(response, run_id=callback_id)
+        model_row = self.db_rows(
+            "SELECT * FROM spans WHERE run_id=? AND name='model:FixtureChatModel'", (execution.run_id,)
+        )[0]
+        self.assertEqual(model_row["parent_span_id"], root.span_id)
+        self.assertIsNone(model_row["input_json"])
+        self.assertIsNone(model_row["output_json"])
+        attrs = json.loads(model_row["attributes_json"])
+        self.assertEqual(attrs["operation.type"], "model")
+        self.assertEqual(attrs["model.name"], "fixture-model")
+        self.assertEqual(attrs["model.provider"], "fixture-provider")
+        self.assertEqual(attrs["gen_ai.usage.input_tokens"], 11)
+        self.assertEqual(attrs["gen_ai.usage.output_tokens"], 7)
+        self.assertEqual(attrs["gen_ai.usage.total_tokens"], 18)
+        self.assertNotIn(prompt, repr(dict(model_row)))
+        self.assertNotIn(response_text, repr(dict(model_row)))
+
+    def test_real_langchain_model_callback_records_offline_chat_model_span(self):
+        prompt = "PRIVATE_PROMPT_SENTINEL"
+        with run("model-invoke", self.db) as execution:
+            handler = LangGraphCallbackHandler(execution, None, capture_inputs=False, capture_outputs=False)
+            model = FakeListChatModel(responses=["fixture answer"])
+            response = model.invoke(prompt, config={"callbacks": [handler]})
+            self.assertEqual(response.content, "fixture answer")
+        models = self.db_rows("SELECT * FROM spans WHERE run_id=? AND name LIKE 'model:%'", (execution.run_id,))
+        self.assertEqual(len(models), 1)
+        attrs = json.loads(models[0]["attributes_json"])
+        self.assertEqual(attrs["operation.type"], "model")
+        self.assertIsNone(models[0]["input_json"])
+        self.assertIsNone(models[0]["output_json"])
+        self.assertNotIn(prompt, repr(dict(models[0])))
+
+    def test_model_inside_graph_is_a_child_of_its_node_span(self):
+        class State(TypedDict, total=False):
+            prompt: str
+            answer: str
+
+        model = FakeListChatModel(responses=["fixture answer"])
+
+        def call_model(state, config: RunnableConfig):
+            response = model.invoke(state["prompt"], config=config)
+            return {"answer": response.content}
+
+        builder = StateGraph(State)
+        builder.add_node("model_step", call_model)
+        builder.add_edge(START, "model_step")
+        builder.add_edge("model_step", END)
+        result = invoke(
+            builder.compile(), {"prompt": "PRIVATE_NESTED_MODEL_PROMPT"}, db_path=self.db
+        )
+
+        self.assertEqual(result.output["answer"], "fixture answer")
+        rows = self.db_rows("SELECT * FROM spans WHERE run_id=?", (result.run_id,))
+        node = next(row for row in rows if row["name"] == "node:model_step")
+        model_span = next(row for row in rows if row["name"] == "model:FakeListChatModel")
+        self.assertEqual(model_span["parent_span_id"], node["span_id"])
+        self.assertEqual(json.loads(model_span["attributes_json"])["operation.type"], "model")
+        self.assertIsNone(model_span["input_json"])
+        self.assertIsNone(model_span["output_json"])
+        self.assertNotIn("PRIVATE_NESTED_MODEL_PROMPT", repr(dict(model_span)))
+
+    def test_async_model_inside_graph_is_a_child_of_its_node_span(self):
+        class State(TypedDict, total=False):
+            prompt: str
+            answer: str
+
+        model = FakeListChatModel(responses=["async fixture answer"])
+
+        async def call_model(state, config: RunnableConfig):
+            response = await model.ainvoke(state["prompt"], config=config)
+            return {"answer": response.content}
+
+        builder = StateGraph(State)
+        builder.add_node("async_model_step", call_model)
+        builder.add_edge(START, "async_model_step")
+        builder.add_edge("async_model_step", END)
+        result = asyncio.run(ainvoke(
+            builder.compile(), {"prompt": "PRIVATE_ASYNC_NESTED_MODEL_PROMPT"}, db_path=self.db
+        ))
+
+        self.assertEqual(result.output["answer"], "async fixture answer")
+        rows = self.db_rows("SELECT * FROM spans WHERE run_id=?", (result.run_id,))
+        node = next(row for row in rows if row["name"] == "node:async_model_step")
+        model_span = next(row for row in rows if row["name"] == "model:FakeListChatModel")
+        self.assertEqual(model_span["parent_span_id"], node["span_id"])
+        self.assertEqual(json.loads(model_span["attributes_json"])["operation.type"], "model")
+        self.assertIsNone(model_span["input_json"])
+        self.assertIsNone(model_span["output_json"])
+        self.assertNotIn("PRIVATE_ASYNC_NESTED_MODEL_PROMPT", repr(dict(model_span)))
+
+    def test_model_callback_drops_malformed_usage_values(self):
+        with run("model-usage-invalid", self.db) as execution:
+            handler = LangGraphCallbackHandler(execution, None, capture_inputs=False, capture_outputs=False)
+            callback_id = uuid.uuid4()
+            handler.on_llm_start(
+                {"name": "FixtureLLM"}, ["not persisted"], run_id=callback_id,
+                invocation_params={"model": "fixture-model"},
+            )
+            response = SimpleNamespace(
+                generations=[[SimpleNamespace(message=SimpleNamespace(usage_metadata={
+                    "input_tokens": True, "output_tokens": -1, "total_tokens": "unknown",
+                }))]],
+                llm_output=None,
+            )
+            handler.on_llm_end(response, run_id=callback_id)
+        row = self.db_rows("SELECT * FROM spans WHERE name='model:FixtureLLM'")[0]
+        self.assertEqual(json.loads(row["attributes_json"])["model.name"], "fixture-model")
+        for key in ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.total_tokens"):
+            self.assertNotIn(key, json.loads(row["attributes_json"]))
+        self.assertIsNone(row["input_json"])
+
+    def test_async_model_callbacks_record_usage_without_payload(self):
+        async def record():
+            async with run("async-model-callback", self.db) as execution:
+                handler = AsyncLangGraphCallbackHandler(
+                    execution, None, capture_inputs=False, capture_outputs=False
+                )
+                callback_id = uuid.uuid4()
+                await handler.on_chat_model_start(
+                    {"name": "FixtureAsyncChatModel"}, [[{"content": "PRIVATE_ASYNC_PROMPT"}]],
+                    run_id=callback_id, invocation_params={"model": "fixture-async"},
+                )
+                response = SimpleNamespace(
+                    generations=[[SimpleNamespace(message=SimpleNamespace(
+                        usage_metadata={"input_tokens": 3, "output_tokens": 2, "total_tokens": 5},
+                    ))]],
+                    llm_output=None,
+                )
+                await handler.on_llm_end(response, run_id=callback_id)
+                return execution.run_id
+
+        run_id = asyncio.run(record())
+        row = self.db_rows("SELECT * FROM spans WHERE run_id=? AND name='model:FixtureAsyncChatModel'", (run_id,))[0]
+        attributes = json.loads(row["attributes_json"])
+        self.assertEqual(attributes["gen_ai.usage.total_tokens"], 5)
+        self.assertIsNone(row["input_json"])
+        self.assertIsNone(row["output_json"])
+        self.assertNotIn("PRIVATE_ASYNC_PROMPT", repr(dict(row)))
 
     def test_async_duplicate_callback_lifecycle_emits_one_span(self):
         async def record():

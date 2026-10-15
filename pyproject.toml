@@ -3,13 +3,31 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "runflect-ai"
+name = "runflect"
 version = "0.1.0"
 description = "Local-first evidence capture for AI agent executions"
 readme = "README.md"
 requires-python = ">=3.10"
-authors = [{ name = "Runflect contributors" }]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+  "Topic :: System :: Monitoring",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/bevinkatti/Runflect"
+Repository = "https://github.com/bevinkatti/Runflect"
+Documentation = "https://github.com/bevinkatti/Runflect#readme"
+Issues = "https://github.com/bevinkatti/Runflect/issues"
 
 [project.optional-dependencies]
 langgraph = ["langgraph>=1.2.14,<2.0"]

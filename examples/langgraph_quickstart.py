@@ -1,4 +1,4 @@
-"""Record a deterministic LangGraph run, a tool call, and a failure case."""
+"""Record deterministic LangGraph, fixed mock-model, tool, and failure spans."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 from typing import TypedDict
 
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.tools import tool
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
@@ -42,11 +43,14 @@ def use_policy_tool(state: WorkflowState, config: RunnableConfig) -> WorkflowSta
     return {"policy": result}
 
 
-def compose(state: WorkflowState) -> WorkflowState:
-    return {"answer": state["policy"]}
-
-
 def build_graph():
+    model = FakeListChatModel(responses=["Local policy result for: refund policy"])
+
+    def compose(state: WorkflowState, config: RunnableConfig) -> WorkflowState:
+        prompt = f"Answer using this local policy: {state['policy']}"
+        response = model.invoke(prompt, config=config)
+        return {"answer": response.content}
+
     builder = StateGraph(WorkflowState)
     builder.add_node("prepare", prepare)
     builder.add_node("lookup", use_policy_tool)

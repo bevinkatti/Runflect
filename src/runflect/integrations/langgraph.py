@@ -21,7 +21,7 @@ try:
 except ImportError as error:  # pragma: no cover - exercised in no-extra installs
     raise ImportError(
         "LangGraph tracing requires the optional dependency. Install with: "
-        "python -m pip install 'runflect-ai[langgraph]'"
+        "python -m pip install -e '.[langgraph]' from a source checkout."
     ) from error
 
 from ..recorder import Run, Span, run
@@ -45,6 +45,53 @@ def _framework_version() -> str | None:
         return version("langgraph")
     except PackageNotFoundError:
         return None
+
+
+def _model_start_attributes(
+    invocation_params: Any, metadata: Any,
+) -> dict[str, Any]:
+    params = invocation_params if isinstance(invocation_params, dict) else {}
+    meta = metadata if isinstance(metadata, dict) else {}
+    attributes: dict[str, Any] = {
+        "operation.type": "model",
+        "framework.name": "langgraph",
+        "framework.version": _framework_version(),
+    }
+    model = params.get("model") or params.get("model_name")
+    provider = params.get("provider") or meta.get("provider") or meta.get("ls_provider")
+    if isinstance(model, str):
+        attributes["model.name"] = model
+    if isinstance(provider, str):
+        attributes["model.provider"] = provider
+    return attributes
+
+
+def _model_usage_attributes(response: Any) -> dict[str, Any]:
+    """Extract only explicit integer usage counters from common LangChain results."""
+    llm_output = response.get("llm_output") if isinstance(response, dict) else getattr(response, "llm_output", None)
+    usage = llm_output.get("token_usage") if isinstance(llm_output, dict) else None
+    if not isinstance(usage, dict):
+        generations = response.get("generations") if isinstance(response, dict) else getattr(response, "generations", None)
+        usage = None
+        if isinstance(generations, (list, tuple)) and generations:
+            first_group = generations[0]
+            if isinstance(first_group, (list, tuple)) and first_group:
+                message = getattr(first_group[0], "message", None)
+                candidate = getattr(message, "usage_metadata", None)
+                if isinstance(candidate, dict):
+                    usage = candidate
+    if not isinstance(usage, dict):
+        return {}
+    attributes: dict[str, Any] = {}
+    for target, keys in (
+        ("gen_ai.usage.input_tokens", ("input_tokens", "prompt_tokens")),
+        ("gen_ai.usage.output_tokens", ("output_tokens", "completion_tokens")),
+        ("gen_ai.usage.total_tokens", ("total_tokens",)),
+    ):
+        value = next((usage[key] for key in keys if key in usage), None)
+        if type(value) is int and 0 <= value <= 1_000_000_000_000:
+            attributes[target] = value
+    return attributes
 
 
 class _CallbackLifecycle:
@@ -205,6 +252,31 @@ class _CallbackLifecycle:
     def _on_tool_error(self, error: BaseException, *, run_id: Any, **kwargs: Any) -> None:
         self._finish(run_id, error=error)
 
+    def _on_model_start(
+        self, serialized: dict[str, Any] | None, prompts: Any, *, run_id: Any,
+        parent_run_id: Any = None, invocation_params: Any = None,
+        metadata: dict[str, Any] | None = None, **kwargs: Any,
+    ) -> None:
+        # A model callback inherits ``langgraph_node`` metadata from its graph
+        # node. Keep that as parent context, but name the span from the model
+        # callback itself so model work remains distinguishable from the node.
+        name = self._name("model", serialized, None)
+        self._start(
+            "model", run_id, parent_run_id, name, prompts,
+            _model_start_attributes(invocation_params, metadata),
+        )
+
+    def _on_model_end(self, response: Any, *, run_id: Any, **kwargs: Any) -> None:
+        key = self._identifier(run_id)
+        with self._lock:
+            span = self._spans.get(key)
+            if span is not None:
+                span.set_attributes(_model_usage_attributes(response))
+        self._finish(run_id, output=response)
+
+    def _on_model_error(self, error: BaseException, *, run_id: Any, **kwargs: Any) -> None:
+        self._finish(run_id, error=error)
+
 
 class LangGraphCallbackHandler(_CallbackLifecycle, BaseCallbackHandler):
     """Synchronous LangChain callback adapter."""
@@ -230,6 +302,18 @@ class LangGraphCallbackHandler(_CallbackLifecycle, BaseCallbackHandler):
     def on_tool_error(self, error, **kwargs):
         self._on_tool_error(error, **kwargs)
 
+    def on_llm_start(self, serialized, prompts, **kwargs):
+        self._on_model_start(serialized, prompts, **kwargs)
+
+    def on_chat_model_start(self, serialized, messages, **kwargs):
+        self._on_model_start(serialized, messages, **kwargs)
+
+    def on_llm_end(self, response, **kwargs):
+        self._on_model_end(response, **kwargs)
+
+    def on_llm_error(self, error, **kwargs):
+        self._on_model_error(error, **kwargs)
+
 
 class AsyncLangGraphCallbackHandler(_CallbackLifecycle, AsyncCallbackHandler):
     """Async LangChain callbacks with SQLite work dispatched off the event loop."""
@@ -254,6 +338,18 @@ class AsyncLangGraphCallbackHandler(_CallbackLifecycle, AsyncCallbackHandler):
 
     async def on_tool_error(self, error, **kwargs):
         await asyncio.to_thread(self._on_tool_error, error, **kwargs)
+
+    async def on_llm_start(self, serialized, prompts, **kwargs):
+        await asyncio.to_thread(self._on_model_start, serialized, prompts, **kwargs)
+
+    async def on_chat_model_start(self, serialized, messages, **kwargs):
+        await asyncio.to_thread(self._on_model_start, serialized, messages, **kwargs)
+
+    async def on_llm_end(self, response, **kwargs):
+        await asyncio.to_thread(self._on_model_end, response, **kwargs)
+
+    async def on_llm_error(self, error, **kwargs):
+        await asyncio.to_thread(self._on_model_error, error, **kwargs)
 
 
 def _with_handler(config: dict[str, Any] | None, handler: LangGraphCallbackHandler) -> dict[str, Any]:

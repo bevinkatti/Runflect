@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextvars
+import json
 import math
 import os
 import re
@@ -26,10 +27,19 @@ _REDACTED = "[REDACTED]"
 _ATTRIBUTE_KEYS = {
     "operation.type", "framework.name", "framework.version", "node.name",
     "tool.name", "tool.call_id", "model.name", "model.provider", "error.type",
-    "execution.status", "component.id",
+    "execution.status", "component.id", "runflect.capture.input",
+    "runflect.capture.output", "gen_ai.usage.input_tokens",
+    "gen_ai.usage.output_tokens", "gen_ai.usage.total_tokens",
 }
+_TOKEN_ATTRIBUTE_KEYS = {
+    "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.total_tokens",
+}
+MAX_CAPTURED_PAYLOAD_BYTES = 64 * 1024
+MAX_ERROR_MESSAGE_CHARS = 4096
+_CAPTURE_STATES = {"captured", "omitted_size_limit", "omitted_unserializable"}
 _SUSPICIOUS_ATTRIBUTE_VALUE = re.compile(
-    r"(?i)\b(?:bearer\s+\S+|sk-[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9]{12,})"
+    r"(?i)(?:\bbearer\s+\S+|\b(?:api[_-]?key|password|passwd|secret|token|credential)"
+    r"\s*[:=]\s*\S+|\bsk-[a-z0-9_-]{12,}\b|\bgh[pousr]_[a-z0-9]{12,}\b)"
 )
 _COMPONENT_ID = re.compile(r"^[^\x00-\x1f\x7f\\]{1,300}$")
 _SENSITIVE_COMPONENT_ID = re.compile(
@@ -70,6 +80,11 @@ def _validated_attributes(attributes: dict[str, Any] | None) -> dict[str, str | 
     for key, value in attributes.items():
         if key not in _ATTRIBUTE_KEYS:
             continue
+        if key in _TOKEN_ATTRIBUTE_KEYS and (type(value) is not int or not 0 <= value <= 1_000_000_000_000):
+            continue
+        if key in {"runflect.capture.input", "runflect.capture.output"}:
+            if not isinstance(value, str) or value not in _CAPTURE_STATES:
+                continue
         if isinstance(value, str):
             if key == "component.id":
                 try:
@@ -121,7 +136,7 @@ class Run:
         db_path: str | Path | None = None,
         *,
         redact: bool = True,
-        capture_error_messages: bool = True,
+        capture_error_messages: bool = False,
     ):
         self.name = name
         self.run_id = str(uuid.uuid4())
@@ -215,14 +230,18 @@ class Span:
         current = _current_span.get()
         contextual_parent = current.span_id if current and current.run is run else None
         self.parent_span_id = contextual_parent if parent_from_context else parent_span_id
-        self.input = _redact(input, run.redact)
+        self.input_json, self.input_capture_state = _capture_payload(input, run.redact)
         self.output: Any = None
+        self.output_json: str | None = None
+        self.output_capture_state: str | None = None
         self.started_at = _now()
         self._started = 0.0
         self._token: contextvars.Token | None = None
         self._started_once = False
         self._finished = False
         self.attributes = _validated_attributes(attributes)
+        if self.input_capture_state is not None:
+            self.attributes["runflect.capture.input"] = self.input_capture_state
         explicit_component_id = _validated_component_id(component_id)
         if explicit_component_id is not None:
             self.attributes["component.id"] = explicit_component_id
@@ -244,7 +263,7 @@ class Span:
                 (
                     self.span_id, self.run.run_id, self.parent_span_id,
                     storage.SCHEMA_VERSION, self.name, self.started_at, "running",
-                    storage.encode(self.input) if self.input is not None else None,
+                    self.input_json,
                     storage.encode(self.attributes) if self.attributes else None,
                 ),
             )
@@ -254,7 +273,7 @@ class Span:
         return self
 
     def set_output(self, value: Any) -> None:
-        self.output = _redact(value, self.run.redact)
+        self.output_json, self.output_capture_state = _capture_payload(value, self.run.redact)
 
     def set_attributes(self, attributes: dict[str, Any]) -> None:
         """Add validated typed attributes from an observed execution event."""
@@ -277,14 +296,18 @@ class Span:
         )
         error_message = None
         if error is not None and should_capture_message:
-            error_message = _redact(str(error), self.run.redact)
+            message = _redact(str(error), self.run.redact)
+            if isinstance(message, str) and len(message) <= MAX_ERROR_MESSAGE_CHARS:
+                error_message = message
+        if self.output_capture_state is not None:
+            self.attributes["runflect.capture.output"] = self.output_capture_state
         with storage.connection(self.run.db_path) as connection:
             connection.execute(
                 """UPDATE spans SET ended_at=?,duration_ms=?,status=?,output_json=?,
                    error_type=?,error_message=?,attributes_json=? WHERE span_id=?""",
                 (
                     _now(), duration_ms, _status_for_exception(error) if error is not None else "ok",
-                    storage.encode(self.output) if self.output is not None else None,
+                    self.output_json,
                     type(error).__name__ if error is not None else None,
                     error_message,
                     storage.encode(_validated_attributes({
@@ -309,12 +332,102 @@ def run(
     db_path: str | Path | None = None,
     *,
     redact: bool = True,
-    capture_error_messages: bool = True,
+    capture_error_messages: bool = False,
 ) -> Run:
-    """Create a recorded run. Capture is local by default and common secret-key fields are redacted."""
+    """Create a recorded run with secret-key redaction and no error-message capture by default.
+
+    Explicit input/output payloads are individually capped at 64 KiB after JSON
+    encoding. Oversized or non-serializable payloads are omitted and identified by
+    a safe ``runflect.capture.*`` span attribute.
+    """
     return Run(
         name,
         db_path,
         redact=redact,
         capture_error_messages=capture_error_messages,
     )
+
+
+def _capture_payload(value: Any, redact: bool) -> tuple[str | None, str | None]:
+    if value is None:
+        return None, None
+    parts: list[str] = []
+    size = 0
+    visited = 0
+    active_containers: set[int] = set()
+
+    class OmittedPayload(Exception):
+        def __init__(self, state: str):
+            self.state = state
+
+    def emit(fragment: str) -> None:
+        nonlocal size
+        try:
+            fragment_size = len(fragment.encode("utf-8"))
+        except UnicodeError:
+            raise OmittedPayload("omitted_unserializable") from None
+        if size + fragment_size > MAX_CAPTURED_PAYLOAD_BYTES:
+            raise OmittedPayload("omitted_size_limit")
+        parts.append(fragment)
+        size += fragment_size
+
+    def encode(item: Any, depth: int = 0) -> None:
+        nonlocal visited
+        visited += 1
+        if visited > 10_000 or depth > 64:
+            raise OmittedPayload("omitted_unserializable")
+        if item is None or isinstance(item, (bool, int, float)):
+            if isinstance(item, float) and not math.isfinite(item):
+                raise OmittedPayload("omitted_unserializable")
+            emit(json.dumps(item, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
+        elif isinstance(item, str):
+            if len(item) > MAX_CAPTURED_PAYLOAD_BYTES:
+                raise OmittedPayload("omitted_size_limit")
+            emit(json.dumps(item, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
+        elif isinstance(item, dict):
+            identity = id(item)
+            if identity in active_containers:
+                raise OmittedPayload("omitted_unserializable")
+            active_containers.add(identity)
+            try:
+                emit("{")
+                for index, (key, child) in enumerate(item.items()):
+                    if not isinstance(key, str):
+                        raise OmittedPayload("omitted_unserializable")
+                    if len(key) > MAX_CAPTURED_PAYLOAD_BYTES:
+                        raise OmittedPayload("omitted_size_limit")
+                    if index:
+                        emit(",")
+                    emit(json.dumps(key, ensure_ascii=False, separators=(",", ":")))
+                    emit(":")
+                    if redact and _SECRET_KEY.search(key):
+                        emit(json.dumps(_REDACTED))
+                    else:
+                        encode(child, depth + 1)
+                emit("}")
+            finally:
+                active_containers.remove(identity)
+        elif isinstance(item, (list, tuple)):
+            identity = id(item)
+            if identity in active_containers:
+                raise OmittedPayload("omitted_unserializable")
+            active_containers.add(identity)
+            try:
+                emit("[")
+                for index, child in enumerate(item):
+                    if index:
+                        emit(",")
+                    encode(child, depth + 1)
+                emit("]")
+            finally:
+                active_containers.remove(identity)
+        else:
+            raise OmittedPayload("omitted_unserializable")
+
+    try:
+        encode(value)
+    except OmittedPayload as omitted:
+        return None, omitted.state
+    except (RecursionError, TypeError, ValueError, OverflowError, UnicodeError):
+        return None, "omitted_unserializable"
+    return "".join(parts), "captured"

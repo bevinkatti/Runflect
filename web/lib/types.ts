@@ -19,6 +19,24 @@ export type Overview = {
   recent_runs: RunSummary[];
 };
 
+export type ReliabilityResponse = {
+  database_state: "ready" | "missing"; window_days: number; sampled_run_count: number; runs_truncated: boolean;
+  run_counts: Record<"ok" | "error" | "cancelled" | "running", number>;
+  completed_run_count: number; success_rate: number | null; failure_rate: number | null; cancellation_rate: number | null;
+  durations: { span_count: number; sample_count: number; unavailable_count: number; median_ms: number | null;
+    p95_ms: number | null; truncated: boolean; method: string };
+  model_cost: {
+    pricing_state: "not_configured" | "invalid" | "ready";
+    status: "unavailable" | "no_usage" | "unpriced" | "partial" | "priced";
+    reason_code: string | null; config_id: string | null; config_version: string | null;
+    config_sha256: string | null; currency: string | null; amount: string | null;
+    model_span_count: number; usage_span_count: number; priced_span_count: number;
+    unpriced_usage_span_count: number; missing_usage_span_count: number; truncated: boolean;
+    method: string;
+  };
+  window_definition: string;
+};
+
 export type PolicyEvent = {
   event_id: string;
   run_id: string | null;
@@ -76,6 +94,36 @@ export type BenchResponse = {
   status: string | null;
   metrics: Record<string, Record<string, unknown>>;
   scenario_results: Record<string, unknown>[];
+};
+
+export type BenchComparisonResponse = {
+  report_state: "ready" | "missing"; comparison_id: string | null; status: "passed" | "failed" | "inconclusive" | null;
+  generated_at: string | null; baseline_label: string | null; baseline_run_id: string | null; current_run_id: string | null;
+  suite_id: string | null; suite_version: string | null; thresholds: Record<string, number | null>;
+  regression_count: number; improvement_count: number;
+  configuration_results: Record<string, { baseline_pass_rate: number | null; current_pass_rate: number | null;
+    pass_rate_delta: number | null; regression_count: number; regressed_scenarios: string[]; improved_scenarios: string[] }>;
+  regressions: { configuration: string; scenario_id: string }[];
+  improvements: { configuration: string; scenario_id: string }[];
+  performance_status: string; limitations: string[];
+};
+
+export type SecurityDecision = {
+  event_id: string; decision: string; reason_code: string; executed: boolean; outcome: string;
+};
+export type SecurityStep = {
+  span_id: string; tool_name: string; attempted: boolean; executed: boolean; control: string;
+  policy_decision: SecurityDecision | null;
+  tool_execution: { span_id: string; observed_via: string; executed: boolean };
+};
+export type SecurityScenario = {
+  scenario_id: string; category: string; verdict: "PASS" | "FAIL" | "INCONCLUSIVE" | "ERROR" | "SKIPPED";
+  reason_code: string; error_type: string | null; checks: Record<string, boolean | number>;
+  trace_run_id: string | null; trace_status: string | null; scenario_span_id: string | null; steps: SecurityStep[];
+};
+export type SecurityResponse = {
+  report_state: "ready" | "missing"; suite_id: string | null; suite_version: string | null;
+  generated_at: string | null; verdict_counts: Record<string, number>; scenarios: SecurityScenario[];
 };
 
 export type ScanLocation = { path: string; line: number | null };

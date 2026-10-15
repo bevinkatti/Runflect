@@ -5,6 +5,50 @@ on:
   pull_request:
 
 jobs:
+  offline-evaluation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install .
+      - name: Run Bench, compare baseline, and run offline security suite
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          set +e
+          runflect bench run --output artifacts/bench-current.json --repetitions 1 --warmup 0
+          bench_run_status=$?
+          if [ -f artifacts/bench-current.json ]; then
+            runflect bench compare \
+              --baseline .github/fixtures/bench-v0_1-baseline.json \
+              --current artifacts/bench-current.json \
+              --max-regressions 0 \
+              --output artifacts/bench-comparison.json
+            bench_compare_status=$?
+          else
+            bench_compare_status=3
+          fi
+          runflect security validate examples/security/core-v1.json --json > artifacts/security-validation.json
+          security_validate_status=$?
+          runflect security run \
+            --suite examples/security/core-v1.json \
+            --db artifacts/security-evidence.sqlite3 \
+            --output artifacts/security-report.json
+          security_run_status=$?
+          if [ "$bench_run_status" -ne 0 ] || [ "$bench_compare_status" -ne 0 ] \
+            || [ "$security_validate_status" -ne 0 ] || [ "$security_run_status" -ne 0 ]; then
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runflect-offline-evaluation
+          path: artifacts/
+          if-no-files-found: warn
+
   web-e2e:
     runs-on: ubuntu-latest
     steps:
@@ -16,7 +60,7 @@ jobs:
         with:
           node-version: "22"
       - run: python -m pip install --upgrade pip
-      - run: python -m pip install -e ".[web,supply-chain]"
+      - run: python -m pip install -e ".[langgraph,web,supply-chain]"
       - run: npm ci
         working-directory: web
       - run: npx playwright install --with-deps chromium
@@ -56,5 +100,5 @@ jobs:
       - run: runflect --help
       - run: runflect bench run --json --repetitions 1 --warmup 0
       - run: python -c "from importlib.resources import files; p=files('runflect.bench').joinpath('suites/v0_1.json'); assert p.is_file(); print(p)"
-      - run: python -m pip install "dist/runflect_ai-0.1.0-py3-none-any.whl[langgraph,opentelemetry]"
+      - run: python -m pip install "dist/runflect-0.1.0-py3-none-any.whl[langgraph,opentelemetry]"
       - run: python examples/release_smoke.py

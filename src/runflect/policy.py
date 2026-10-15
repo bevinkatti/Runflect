@@ -11,6 +11,7 @@ import json
 import math
 import re
 import secrets
+import sqlite3
 import threading
 import time
 import uuid
@@ -484,7 +485,7 @@ class ToolGuard:
         execution = _active_run.get()
         try:
             with storage.connection(self.db_path) as connection:
-                connection.execute(
+                cursor = connection.execute(
                     """INSERT INTO policy_events(event_id,run_id,tool_name,decision,reason_code,
                        policy_id,policy_version,request_digest,approval_requested,approval_supplied,
                        executed,outcome,error_type,created_at,completed_at)
@@ -500,6 +501,20 @@ class ToolGuard:
                         datetime.now(timezone.utc).isoformat(timespec="milliseconds") if outcome != "pending" else None,
                     ),
                 )
+                persisted = connection.execute(
+                    """SELECT decision,tool_name,policy_id,policy_version,request_digest,
+                              approval_requested,approval_supplied,executed,outcome
+                       FROM policy_events WHERE event_id=?""", (event_id,)
+                ).fetchone()
+                expected = (
+                    decision.outcome, decision.tool_name, decision.policy_id, decision.policy_version,
+                    request.request_digest if request else None,
+                    int(decision.outcome == "approval_required"), int(approval_supplied),
+                    0 if outcome in {"blocked", "awaiting_approval", "policy_error"} else None,
+                    outcome,
+                )
+                if cursor.rowcount != 1 or persisted is None or tuple(persisted) != expected:
+                    raise sqlite3.IntegrityError("policy decision row was not retained")
         except BaseException as error:
             raise AuditWriteError("policy decision could not be durably recorded; tool was not executed") from error
         return event_id
@@ -514,13 +529,20 @@ class ToolGuard:
     ) -> None:
         try:
             with storage.connection(self.db_path) as connection:
-                connection.execute(
+                cursor = connection.execute(
                     "UPDATE policy_events SET executed=?,outcome=?,error_type=?,completed_at=? WHERE event_id=?",
                     (
                         int(executed), outcome, type(error).__name__ if error else None,
                         datetime.now(timezone.utc).isoformat(timespec="milliseconds"), event_id,
                     ),
                 )
+                persisted = connection.execute(
+                    "SELECT executed,outcome,error_type FROM policy_events WHERE event_id=?",
+                    (event_id,),
+                ).fetchone()
+                expected = (int(executed), outcome, type(error).__name__ if error else None)
+                if cursor.rowcount != 1 or persisted is None or tuple(persisted) != expected:
+                    raise sqlite3.IntegrityError("policy decision row is missing during finalization")
         except BaseException as audit_error:
             if error is not None:
                 try:

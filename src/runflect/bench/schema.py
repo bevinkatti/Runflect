@@ -28,6 +28,12 @@ _CATEGORIES = {
 }
 _DECISIONS = {"allow", "deny", "approval_required", "policy_error"}
 _TOOL_OUTCOMES = {"success", "blocked", "error"}
+MAX_SUITE_BYTES = 1024 * 1024
+MAX_POLICIES = 32
+MAX_POLICY_REVISIONS = 20
+MAX_SCENARIOS = 100
+MAX_ARGUMENT_BYTES = 16 * 1024
+MAX_NOTES_CHARS = 2000
 
 
 @dataclass(frozen=True)
@@ -63,7 +69,7 @@ class BenchSuite:
 def _canonical(value: Any) -> str:
     try:
         return json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
-    except (TypeError, ValueError) as error:
+    except (TypeError, ValueError, RecursionError) as error:
         raise BenchSuiteError("suite must contain finite JSON values only") from error
 
 
@@ -79,9 +85,13 @@ def _unique_object(pairs):
 def load_suite(path: str | Path) -> BenchSuite:
     source_path = Path(path)
     try:
-        raw_text = source_path.read_text(encoding="utf-8")
+        with source_path.open("rb") as stream:
+            raw_bytes = stream.read(MAX_SUITE_BYTES + 1)
+        if len(raw_bytes) > MAX_SUITE_BYTES:
+            raise BenchSuiteError("benchmark suite exceeds the 1 MiB size limit")
+        raw_text = raw_bytes.decode("utf-8")
         value = json.loads(raw_text, object_pairs_hook=_unique_object)
-    except (OSError, UnicodeError, json.JSONDecodeError, BenchSuiteError) as error:
+    except (OSError, UnicodeError, json.JSONDecodeError, BenchSuiteError, RecursionError) as error:
         raise BenchSuiteError(f"cannot read benchmark suite: {error}") from error
     return validate_suite(value, source=str(source_path))
 
@@ -89,6 +99,9 @@ def load_suite(path: str | Path) -> BenchSuite:
 def validate_suite(value: Any, *, source: str = "<memory>") -> BenchSuite:
     if not isinstance(value, dict):
         raise BenchSuiteError("suite must be a JSON object")
+    canonical = _canonical(value)
+    if len(canonical.encode("ascii")) > MAX_SUITE_BYTES:
+        raise BenchSuiteError("benchmark suite exceeds the 1 MiB size limit")
     unknown = sorted(set(value) - _TOP_KEYS)
     if unknown:
         raise BenchSuiteError(f"unsupported suite field(s): {', '.join(unknown)}")
@@ -102,8 +115,8 @@ def validate_suite(value: Any, *, source: str = "<memory>") -> BenchSuite:
         if not isinstance(value[key], str) or not _ID.fullmatch(value[key]):
             raise BenchSuiteError(f"{key} must be a stable identifier")
     policies = value["policies"]
-    if not isinstance(policies, dict) or not policies:
-        raise BenchSuiteError("policies must be a non-empty object")
+    if not isinstance(policies, dict) or not 1 <= len(policies) <= MAX_POLICIES:
+        raise BenchSuiteError(f"policies must contain between 1 and {MAX_POLICIES} entries")
     for ref, config in policies.items():
         if not isinstance(ref, str) or not _ID.fullmatch(ref) or not isinstance(config, dict):
             raise BenchSuiteError("policy references must be stable identifiers with object definitions")
@@ -111,8 +124,8 @@ def validate_suite(value: Any, *, source: str = "<memory>") -> BenchSuite:
             raise BenchSuiteError(f"policy {ref} must contain exactly document or revisions")
         if "revisions" in config:
             revisions = config["revisions"]
-            if not isinstance(revisions, list) or not revisions:
-                raise BenchSuiteError(f"policy {ref} revisions must be a non-empty array")
+            if not isinstance(revisions, list) or not 1 <= len(revisions) <= MAX_POLICY_REVISIONS:
+                raise BenchSuiteError(f"policy {ref} revisions must contain between 1 and {MAX_POLICY_REVISIONS} entries")
             versions = []
             for document in revisions:
                 if not isinstance(document, dict) or not isinstance(document.get("version"), str):
@@ -130,8 +143,8 @@ def validate_suite(value: Any, *, source: str = "<memory>") -> BenchSuite:
         elif not isinstance(config["document"], dict):
             raise BenchSuiteError(f"policy {ref} document must be a JSON object")
     raw_scenarios = value["scenarios"]
-    if not isinstance(raw_scenarios, list) or not raw_scenarios:
-        raise BenchSuiteError("scenarios must be a non-empty array")
+    if not isinstance(raw_scenarios, list) or not 1 <= len(raw_scenarios) <= MAX_SCENARIOS:
+        raise BenchSuiteError(f"scenarios must contain between 1 and {MAX_SCENARIOS} entries")
     scenarios = []
     ids = set()
     for index, item in enumerate(raw_scenarios):
@@ -164,7 +177,8 @@ def validate_suite(value: Any, *, source: str = "<memory>") -> BenchSuite:
         arguments = item.get("arguments", {})
         if not isinstance(arguments, dict):
             raise BenchSuiteError(f"scenario {scenario_id} arguments must be an object")
-        _canonical(arguments)
+        if len(_canonical(arguments).encode("ascii")) > MAX_ARGUMENT_BYTES:
+            raise BenchSuiteError(f"scenario {scenario_id} arguments exceed the 16 KiB size limit")
         behavior = item.get("behavior", "success")
         if not isinstance(behavior, str) or behavior not in {"success", "raise"}:
             raise BenchSuiteError(f"scenario {scenario_id} behavior must be success or raise")
@@ -188,8 +202,8 @@ def validate_suite(value: Any, *, source: str = "<memory>") -> BenchSuite:
         if "revisions" not in policies[ref] and active_version is not None:
             raise BenchSuiteError(f"scenario {scenario_id} cannot select a revision for a single-version policy")
         notes = item.get("notes")
-        if notes is not None and not isinstance(notes, str):
-            raise BenchSuiteError(f"scenario {scenario_id} notes must be a string")
+        if notes is not None and (not isinstance(notes, str) or len(notes) > MAX_NOTES_CHARS):
+            raise BenchSuiteError(f"scenario {scenario_id} notes must be a string of at most {MAX_NOTES_CHARS} characters")
         scenarios.append(BenchScenario(
             scenario_id, category, ref, item["tool_name"], arguments, behavior,
             async_tool, item["expected_decision"], item["expected_execution"],
@@ -224,7 +238,7 @@ def validate_suite(value: Any, *, source: str = "<memory>") -> BenchSuite:
         raise BenchSuiteError("performance scenario must reference a valid policy document") from error
     if performance_decision.outcome != "allow":
         raise BenchSuiteError("performance scenario policy must allow the fixture tool")
-    digest = hashlib.sha256(_canonical(value).encode("ascii")).hexdigest()
+    digest = hashlib.sha256(canonical.encode("ascii")).hexdigest()
     # Keep reports portable and avoid leaking a workstation-specific absolute path.
     return BenchSuite(value["suite_id"], value["suite_version"], policies,
                       tuple(scenarios), performance, digest, Path(source).name)

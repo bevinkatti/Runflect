@@ -87,7 +87,7 @@ export default function SupplyChainPage() {
           </details>
         </section>
       </div>
-      <p className="supply-disclaimer">Findings are deterministic static checks, not known-vulnerability matches or an overall security score. Runtime dependency use, source provenance, code reachability, and scenario reproduction remain unlinked unless the application records explicit stable evidence.</p>
+      <p className="supply-disclaimer">Findings are deterministic static checks, not known-vulnerability matches or an overall security score. Runtime links require an exact, unique component ID explicitly recorded by the application; they do not prove dependency use, source provenance, code reachability, or scenario reproduction.</p>
     </>}
   </>;
 }

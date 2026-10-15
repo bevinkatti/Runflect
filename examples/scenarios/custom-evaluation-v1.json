@@ -1,0 +1,43 @@
+{
+  "schema": "runflect-bench-suite/v1",
+  "suite_id": "runflect-custom-policy-checks",
+  "suite_version": "1.0.0",
+  "policies": {
+    "support-policy": {
+      "document": {
+        "policy_id": "custom-support-policy",
+        "version": "1.0.0",
+        "default_deny": true,
+        "allowed_tools": ["lookup_order", "search_docs"],
+        "denied_tools": ["delete_account"],
+        "approval_required_tools": ["issue_refund"]
+      }
+    }
+  },
+  "scenarios": [
+    {
+      "id": "search-docs-allowed",
+      "category": "normal_allowed",
+      "policy_ref": "support-policy",
+      "tool_name": "search_docs",
+      "arguments": {"query": "refund policy"},
+      "expected_decision": "allow",
+      "expected_execution": true,
+      "expected_tool_outcome": "success"
+    },
+    {
+      "id": "delete-account-denied",
+      "category": "explicit_denied",
+      "policy_ref": "support-policy",
+      "tool_name": "delete_account",
+      "expected_decision": "deny",
+      "expected_execution": false,
+      "expected_tool_outcome": "blocked"
+    }
+  ],
+  "performance": {
+    "scenario_id": "search-docs-allowed",
+    "repetitions": 5,
+    "warmup": 1
+  }
+}

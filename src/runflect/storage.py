@@ -43,6 +43,7 @@ def initialize(connection: sqlite3.Connection) -> None:
         _create_schema(connection)
         _create_policy_events(connection)
         _create_policy_lifecycle(connection)
+        _create_reliability_indexes(connection)
         return
 
     columns = {row[1] for row in connection.execute("PRAGMA table_info(spans)")}
@@ -55,10 +56,19 @@ def initialize(connection: sqlite3.Connection) -> None:
     if "attributes_json" in columns and "cancelled" in run_sql and "cancelled" in span_sql:
         _create_policy_events(connection)
         _create_policy_lifecycle(connection)
+        _create_reliability_indexes(connection)
         return
     _migrate_v1(connection)
     _create_policy_events(connection)
     _create_policy_lifecycle(connection)
+    _create_reliability_indexes(connection)
+
+
+def _create_reliability_indexes(connection: sqlite3.Connection) -> None:
+    """Keep bounded rolling-window span queries on the timestamp index."""
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS spans_started_idx ON spans(started_at DESC)"
+    )
 
 
 def _create_policy_events(connection: sqlite3.Connection) -> None:

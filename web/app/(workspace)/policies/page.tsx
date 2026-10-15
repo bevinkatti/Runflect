@@ -1,6 +1,7 @@
 "use client";
 
 import { Fingerprint, History, ShieldCheck } from "lucide-react";
+import Link from "next/link";
 import { api } from "@/lib/api";
 import { useRemote } from "@/lib/useRemote";
 import { EmptyState, ErrorState, LoadingState } from "@/components/StatePanel";
@@ -15,7 +16,7 @@ export default function PoliciesPage() {
           {!data.revisions.length ? <div className="table-empty">No immutable policy revisions found. Import a JSON policy with the existing CLI to begin history.</div> : <div className="table-wrap"><table className="data-table"><thead><tr><th>Policy</th><th>Version</th><th>State</th><th>Validation</th><th>Imported</th></tr></thead><tbody>{data.revisions.map((revision) => <tr key={`${revision.policy_id}:${revision.version}`}><td>{revision.policy_id}</td><td className="mono">{revision.version}</td><td><span className={`revision-state ${revision.active ? "" : "inactive"}`}>{revision.active ? "Active" : "Stored"}</span></td><td>{revision.validation_status}</td><td>{new Date(revision.imported_at).toLocaleDateString()}</td></tr>)}</tbody></table></div>}
         </section>
         <section className="panel"><div className="panel-header"><div><h2 className="panel-title">Recent tool decisions</h2><p className="panel-subtitle">Last {data.recent_events.length} persisted events</p></div><ShieldCheck size={15} className="panel-icon" /></div>
-          {!data.recent_events.length ? <div className="table-empty">No policy audit events available.</div> : <div className="table-wrap"><table className="data-table"><thead><tr><th>Tool</th><th>Decision</th><th>Outcome</th><th>Executed</th></tr></thead><tbody>{data.recent_events.map((event) => <tr key={event.event_id}><td>{event.tool_name}</td><td>{event.decision}</td><td>{event.outcome}</td><td>{event.executed === null ? "pending" : event.executed ? "yes" : "no"}</td></tr>)}</tbody></table></div>}
+          {!data.recent_events.length ? <div className="table-empty">No policy audit events available.</div> : <div className="table-wrap"><table className="data-table"><thead><tr><th>Tool</th><th>Decision</th><th>Outcome</th><th>Executed</th><th>Evidence</th></tr></thead><tbody>{data.recent_events.map((event) => <tr key={event.event_id}><td>{event.tool_name}</td><td>{event.decision}</td><td>{event.outcome}</td><td>{event.executed === null ? "pending" : event.executed ? "yes" : "no"}</td><td>{event.run_id ? <Link href={`/runs/${event.run_id}`}>Investigate run</Link> : "Run reference unavailable"}</td></tr>)}</tbody></table></div>}
         </section>
         {data.revisions.length > 0 && <div className="policy-safety-note"><Fingerprint size={16} /><span>Revision content, evaluation report arguments, approval grants, and raw tool arguments remain in the local backend and are not sent to this page.</span></div>}
       </div></>}

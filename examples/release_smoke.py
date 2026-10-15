@@ -1,6 +1,6 @@
 """Deterministic end-to-end validation of Runflect's local capabilities.
 
-Run after installing ``runflect-ai[langgraph,opentelemetry]``. The workflow uses
+Run after installing ``runflect[langgraph,opentelemetry]``. The workflow uses
 temporary SQLite files, harmless fixtures, and an in-memory OpenTelemetry exporter.
 """
 
@@ -15,9 +15,11 @@ from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
 from runflect import ToolDenied, ToolGuard, ToolPolicy, policy_audit_context, run
 from runflect.bench.runner import run_benchmark
+from runflect.bench.regression import compare as compare_bench, create_baseline, validate_baseline, validate_report
 from runflect.bench.schema import load_suite
 from runflect.integrations.opentelemetry import export_trace
 from runflect.policy_files import Scenario, evaluate_scenarios
+from runflect.security_simulation import load_suite as load_security_suite, run_suite as run_security_suite
 
 
 class MemoryExporter(SpanExporter):
@@ -106,6 +108,14 @@ def main() -> None:
             report["metrics"][mode]["scenario_pass_rate"]["value"] == 1.0
             for mode in ("policy_enforcement", "recording_and_enforcement")
         ), report["metrics"]
+        baseline = create_baseline(report, label="release-smoke")
+        comparison = compare_bench(baseline, validate_baseline(baseline), report, validate_report(report))
+        assert comparison["status"] == "passed" and comparison["summary"]["regression_count"] == 0
+
+        security_suite_path = Path(__file__).parent / "security" / "core-v1.json"
+        security_report = run_security_suite(load_security_suite(security_suite_path), db_path=db_path)
+        assert security_report["summary"]["verdicts"]["PASS"] == 6, security_report["summary"]
+        assert security_report["summary"]["verdicts"]["FAIL"] == 0, security_report["summary"]
 
         exporter = MemoryExporter()
         exported = export_trace(run_id, exporter, db_path=db_path)
@@ -115,9 +125,10 @@ def main() -> None:
 
         print(
             "release smoke passed: allowed=1 blocked=1 audit_rows={} policy_scenarios={} "
-            "bench_scenarios={} exported_spans={}".format(
+            "bench_scenarios={} bench_comparison={} security_scenarios={} exported_spans={}".format(
                 len(audits), evaluated["scenario_count"],
-                len(report["scenario_results"]), exported.span_count
+                len(report["scenario_results"]), comparison["status"],
+                security_report["summary"]["scenario_count"], exported.span_count
             )
         )
 

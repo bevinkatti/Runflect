@@ -5,5 +5,5 @@ def main() -> None:
     try:
         from .web_api import main as run_api
     except ImportError:
-        raise SystemExit("The local API requires the optional 'web' extra: pip install runflect-ai[web]") from None
+        raise SystemExit("The local API needs its optional web dependencies. From a source checkout run: python -m pip install -e \".[web]\".") from None
     run_api()

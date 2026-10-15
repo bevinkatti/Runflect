@@ -3,12 +3,13 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ArrowLeft, CalendarClock, Clock3, GitBranch, ShieldCheck, ChevronDown, ChevronRight } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { useRemote } from "@/lib/useRemote";
 import { EmptyState, ErrorState, LoadingState } from "@/components/StatePanel";
 import { StatusPill } from "@/components/StatusPill";
 import type { PolicyEvent, SpanNode } from "@/lib/types";
+import { RelatedEvidence } from "@/components/RelatedEvidence";
 
 function flatten(spans: SpanNode[]): SpanNode[] {
   return spans.flatMap((span) => [span, ...flatten(span.children)]);
@@ -90,6 +91,12 @@ export default function RunDetailPage() {
   const { data, error, loading, refresh } = useRemote(loader);
   const [selectedSpanId, setSelectedSpanId] = useState<string | null>(null);
   const spans = useMemo(() => data ? flatten(data.spans) : [], [data]);
+  useEffect(() => {
+    const spanId = window.location.hash.startsWith("#span-") ? window.location.hash.slice("#span-".length) : "";
+    if (!spanId || !spans.some((span) => span.span_id === spanId)) return;
+    setSelectedSpanId(spanId);
+    document.getElementById(`span-${spanId}`)?.scrollIntoView({ block: "center" });
+  }, [spans]);
   const selectedSpan = spans.find((span) => span.span_id === selectedSpanId) ?? spans[0] ?? null;
   const selectSpan = (span: SpanNode) => setSelectedSpanId(span.span_id);
 
@@ -105,5 +112,6 @@ export default function RunDetailPage() {
       {data.spans.length ? <><div className="trace-investigation-grid"><div className="trace-tree"><div className="span-column-head"><span>SPAN / OPERATION</span><span>DURATION</span><span>STATUS</span></div><SpanTree spans={data.spans} selectedSpanId={selectedSpan?.span_id ?? null} onSelect={selectSpan} /></div><SpanDetails span={selectedSpan} /></div><div className="trace-legend"><span><i className="decision-color" />Success</span><span><i className="decision-color deny" />Error</span><span><i className="decision-color approval" />Cancelled / running</span><span>Safe scalar attributes only</span></div></> : <EmptyState title="This run has no recorded spans."><p>The run record exists, but no spans were written.</p></EmptyState>}
     </section>
     <section className="panel policy-events-panel"><div className="panel-header"><div><h2 className="panel-title">Policy audit</h2><p className="panel-subtitle">Durable decisions associated with this run · approval data is not shown</p></div></div><PolicyTable events={data.policy_events} /></section>
+    <RelatedEvidence runId={run.run_id} spans={spans} />
   </>;
 }

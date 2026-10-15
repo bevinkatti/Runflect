@@ -36,3 +36,14 @@ Static-to-runtime correlation, API mutations, approval workflows, and payload di
 - The closed mobile drawer is hidden from interaction and assistive technology; mobile navigation tests verify it opens, navigates, and closes without horizontal overflow.
 - `web/e2e/web.spec.ts` covers the landing route, dashboard and failed-run link, populated run hierarchy and success/error/cancelled statuses, policy revision and audit data, versioned Bench values, populated/missing Supply Chain reports, coverage diagnostics, API retry states, invalid IDs, sensitive markers, and desktop/mobile navigation.
 - Verification on the local Chromium production build: all 12 Playwright tests passed. Python tests, compile checks, frontend typecheck/build, and the existing release smoke also passed. The E2E fixtures are created in temporary directories and are independent of `.runflect` developer data.
+# Current implementation note
+
+This file records the Web v0.2 audit at the time of that milestone. Since then,
+the static-to-runtime relationship has a narrow evidence-backed path: an
+application may explicitly attach an existing stable scanner node ID to a
+span, and the read-only API returns a link only for an exact, unique match.
+The quickstart now demonstrates that attribution, and Playwright verifies the
+real example through the browser. The link is a caller assertion, not proof of
+dependency use or causality. Tool-name, policy, and benchmark inference remain
+unsupported; unmatched and ambiguous records stay unlinked. See
+`docs/capability-audit.md` for the current phase matrix and verification.
