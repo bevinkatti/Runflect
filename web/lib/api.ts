@@ -1,4 +1,4 @@
-import type { BenchResponse, Overview, PoliciesResponse, RunDetail, RunSummary } from "@/lib/types";
+import type { BenchResponse, Overview, PoliciesResponse, RunDetail, RunSummary, SupplyChainResponse } from "@/lib/types";
 
 const apiBase = (process.env.NEXT_PUBLIC_RUNFLECT_API_URL || "http://127.0.0.1:8765").replace(/\/$/, "");
 
@@ -23,6 +23,7 @@ export const api = {
   run: (id: string) => get<RunDetail>(`/api/runs/${encodeURIComponent(id)}`),
   policies: () => get<PoliciesResponse>("/api/policies"),
   bench: () => get<BenchResponse>("/api/bench"),
+  supplyChain: () => get<SupplyChainResponse>("/api/supply-chain"),
 };
 
 export const API_BASE = apiBase;

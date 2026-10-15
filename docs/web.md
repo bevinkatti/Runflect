@@ -1,8 +1,9 @@
 # Runflect Web v0.1
 
 The `web/` project is an optional local interface for data already recorded by
-the Python SDK. It includes a public landing page, an Overview dashboard, a run
-list and trace explorer, read-only policy history, and a Bench report viewer.
+the Python SDK and explicit local reports. It includes a public landing page, an
+Overview dashboard, a run list and trace explorer, read-only policy history, a
+Bench report viewer, and a Supply Chain scan report view.
 It does not execute tools or change policy state.
 
 ## Requirements
@@ -65,6 +66,7 @@ the API terminal set paths before `runflect-web-api`:
 ```powershell
 $env:RUNFLECT_DB = "E:\data\my-traces.sqlite3"
 $env:RUNFLECT_BENCH_REPORT = "E:\data\my-bench-report.json"
+$env:RUNFLECT_SUPPLY_CHAIN_REPORT = "E:\data\my-supply-chain-report.json"
 ```
 
 Relative explicit paths are resolved from the API process's current directory.
@@ -78,6 +80,24 @@ existing `~/.runflect/traces.sqlite3` fallback.
 
 Stop each service with Ctrl+C in its own terminal. For a production frontend
 build, use `npm run build` and then `npm run start -- --hostname 127.0.0.1`.
+
+## Browser end-to-end tests
+
+The Playwright suite uses Chromium, builds the production frontend, and starts its own Next.js server plus
+isolated populated and empty API fixtures on ports 13000, 18765, and 18766. It
+creates a temporary SQLite database and versioned report files; it does not
+read the developer's `.runflect` data. With the repository Python environment
+active and the web dependencies installed, run:
+
+```powershell
+cd E:\VsCode_\Runflect\web
+npx playwright install chromium
+npm run test:e2e
+```
+
+If Python is not available on `PATH`, set `RUNFLECT_E2E_PYTHON` to the path of
+the Python executable that has the `web` extra installed. The test servers are
+stopped by Playwright when the suite exits.
 
 ## Troubleshooting
 
@@ -118,6 +138,15 @@ state, validation status, and sanitized decision events. They do not expose the
 policy JSON or update/activation endpoints. Bench displays allowlisted data
 from a configured `runflect-bench-report/v1` JSON report. It does not use
 the checked-in sample report as live data.
+
+The Supply Chain page reads a report produced by `runflect supply-chain scan`.
+The API joins a span only when the span explicitly records `component.id` equal
+to one unique report node ID; the response includes the exact span/run evidence
+and `explicit_component_id` matching method. The UI links components and
+findings to those spans. This is caller-supplied attribution, not proof of
+causality, package installation, or dependency reachability. Tool names,
+policy events, old traces, and malformed IDs do not establish a link. See
+[the scanner guide](supply-chain.md) for the identity model and limits.
 
 There is no authentication in this local-only v0.1. Loopback binding, strict
 Host validation, and exact CORS origins reduce accidental exposure and common

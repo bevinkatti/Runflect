@@ -13,6 +13,7 @@ python -m pip install runflect-ai
 python -m pip install "runflect-ai[langgraph]"
 python -m pip install "runflect-ai[opentelemetry]"
 python -m pip install "runflect-ai[langgraph,opentelemetry]"
+python -m pip install "runflect-ai[supply-chain]"
 ```
 
 The release smoke example needs both extras. Core recording, policy enforcement,
@@ -36,15 +37,17 @@ runflect --help
 runflect bench run --json --repetitions 1 --warmup 0
 python -m pip install "dist/runflect_ai-0.1.0-py3-none-any.whl[langgraph,opentelemetry]"
 python examples/release_smoke.py
+runflect supply-chain scan . --fail-on high
 ```
 
 Run the full test suite with both extras available, since the integration test
 modules exercise the real optional SDKs:
 
 ```sh
-python -m pip install ".[langgraph,opentelemetry]"
+python -m pip install ".[langgraph,opentelemetry,supply-chain]"
 python -m unittest discover -s tests -v
 python -m compileall -q src/runflect tests examples
+runflect supply-chain scan . --fail-on high
 ```
 
 Before release, check that the project version, wheel metadata, README install

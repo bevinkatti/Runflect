@@ -5,7 +5,7 @@ export function LoadingState({ label = "Reading local Runflect data…" }: { lab
 }
 
 export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
-  return <div className="state-panel state-error"><AlertCircle size={19} /><div><strong>Couldn’t reach local data</strong><p>{message}</p>{onRetry && <button className="text-button" onClick={onRetry}>Try again</button>}</div></div>;
+  return <div className="state-panel state-error" role="alert"><AlertCircle size={19} /><div><strong>Couldn’t reach local data</strong><p>{message}</p>{onRetry && <button className="text-button" onClick={onRetry}>Try again</button>}</div></div>;
 }
 
 export function EmptyState({ title, children }: { title: string; children: React.ReactNode }) {

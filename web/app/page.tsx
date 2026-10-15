@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Activity, ArrowDownRight, ArrowRight, Check, ScanSearch, ShieldCheck, Workflow } from "lucide-react";
+import { Activity, ArrowDownRight, ArrowRight, Check, PackageSearch, ScanSearch, ShieldCheck, Workflow } from "lucide-react";
 import { Brand } from "@/components/Brand";
 import { Reveal } from "@/components/Reveal";
 
@@ -53,6 +53,7 @@ export default function LandingPage() {
             <Reveal className="feature-card"><ShieldCheck size={20} className="feature-icon" /><h3>Tool policy</h3><p>Allow, deny, or require approval at a wrapped tool boundary before side effects occur.</p></Reveal>
             <Reveal className="feature-card"><ScanSearch size={20} className="feature-icon" /><h3>Offline evaluation</h3><p>Compare strict policy revisions against scenario suites without invoking tools.</p></Reveal>
             <Reveal className="feature-card"><Workflow size={20} className="feature-icon" /><h3>Open integrations</h3><p>Connect LangGraph tracing and explicitly export recorded traces through OpenTelemetry.</p></Reveal>
+            <Reveal className="feature-card"><PackageSearch size={20} className="feature-icon" /><h3>Repository evidence</h3><p>Inventory supported manifests and report explainable static configuration findings locally.</p></Reveal>
           </div>
         </section>
 
@@ -82,7 +83,7 @@ export default function LandingPage() {
 
         <section className="section" aria-label="Try Runflect locally"><div className="cta"><div><h2>Bring your own execution evidence.</h2><p>The app reads your local database and reports. It never invents run activity.</p></div><Link href="/dashboard" className="button button-primary">Open workspace <ArrowRight size={15} /></Link></div></section>
       </main>
-      <footer className="site-footer"><Brand /><div>Local agent evidence · Open source foundation</div><div className="footer-links"><a href="#capabilities">Capabilities</a><a href="#install">Quickstart</a><Link href="/dashboard">Workspace</Link></div></footer>
+      <footer className="site-footer"><Brand /><div>Local agent evidence · early developer preview</div><div className="footer-links"><a href="#capabilities">Capabilities</a><a href="#install">Quickstart</a><Link href="/dashboard">Workspace</Link></div></footer>
     </div>
   );
 }

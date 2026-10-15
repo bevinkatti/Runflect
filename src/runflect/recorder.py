@@ -26,10 +26,14 @@ _REDACTED = "[REDACTED]"
 _ATTRIBUTE_KEYS = {
     "operation.type", "framework.name", "framework.version", "node.name",
     "tool.name", "tool.call_id", "model.name", "model.provider", "error.type",
-    "execution.status",
+    "execution.status", "component.id",
 }
 _SUSPICIOUS_ATTRIBUTE_VALUE = re.compile(
     r"(?i)\b(?:bearer\s+\S+|sk-[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9]{12,})"
+)
+_COMPONENT_ID = re.compile(r"^[^\x00-\x1f\x7f\\]{1,300}$")
+_SENSITIVE_COMPONENT_ID = re.compile(
+    r"(?i)(?:password|passwd|secret|credential|api[_-]?key|private[_-]?key|access[_-]?token|bearer)"
 )
 
 
@@ -67,7 +71,16 @@ def _validated_attributes(attributes: dict[str, Any] | None) -> dict[str, str | 
         if key not in _ATTRIBUTE_KEYS:
             continue
         if isinstance(value, str):
-            if len(value) <= 256 and not _SUSPICIOUS_ATTRIBUTE_VALUE.search(value):
+            if key == "component.id":
+                try:
+                    component_id = _validated_component_id(value)
+                except ValueError:
+                    continue
+                if component_id is not None:
+                    result[key] = component_id
+                continue
+            maximum = 300 if key == "component.id" else 256
+            if len(value) <= maximum and not _SUSPICIOUS_ATTRIBUTE_VALUE.search(value):
                 result[key] = value
         elif isinstance(value, bool):
             result[key] = value
@@ -76,6 +89,22 @@ def _validated_attributes(attributes: dict[str, Any] | None) -> dict[str, str | 
         elif isinstance(value, float) and math.isfinite(value):
             result[key] = value
     return result
+
+
+def _validated_component_id(component_id: str | None) -> str | None:
+    """Validate a scanner graph identifier without deriving one from a name."""
+    if component_id is None:
+        return None
+    if not isinstance(component_id, str):
+        raise TypeError("component_id must be a scanner component identifier string")
+    path_parts = component_id.split("/")
+    if component_id.startswith("file:"):
+        path_parts = component_id[5:].split("/")
+    if (not _COMPONENT_ID.fullmatch(component_id) or _SUSPICIOUS_ATTRIBUTE_VALUE.search(component_id)
+            or _SENSITIVE_COMPONENT_ID.search(component_id)
+            or any(part in {".", ".."} for part in path_parts)):
+        raise ValueError("component_id must be a bounded safe scanner component identifier")
+    return component_id
 
 
 def default_db_path() -> Path:
@@ -153,6 +182,7 @@ class Run:
         parent_span_id: str | None = None,
         parent_from_context: bool = True,
         attributes: dict[str, Any] | None = None,
+        component_id: str | None = None,
     ) -> "Span":
         return Span(
             self,
@@ -161,6 +191,7 @@ class Run:
             parent_span_id=parent_span_id,
             parent_from_context=parent_from_context,
             attributes=attributes,
+            component_id=component_id,
         )
 
 
@@ -176,6 +207,7 @@ class Span:
         parent_span_id: str | None = None,
         parent_from_context: bool = True,
         attributes: dict[str, Any] | None = None,
+        component_id: str | None = None,
     ):
         self.run = run
         self.name = name
@@ -191,6 +223,9 @@ class Span:
         self._started_once = False
         self._finished = False
         self.attributes = _validated_attributes(attributes)
+        explicit_component_id = _validated_component_id(component_id)
+        if explicit_component_id is not None:
+            self.attributes["component.id"] = explicit_component_id
 
     def __enter__(self) -> "Span":
         self.start(contextual=True)

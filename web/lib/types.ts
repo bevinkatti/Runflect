@@ -77,3 +77,32 @@ export type BenchResponse = {
   metrics: Record<string, Record<string, unknown>>;
   scenario_results: Record<string, unknown>[];
 };
+
+export type ScanLocation = { path: string; line: number | null };
+export type ScanDiagnostic = { path: string; reason: string };
+export type SupplyChainNode = {
+  id: string; kind: string; name: string; ecosystem: string | null; version: string | null;
+  version_spec: string | null; direct: boolean | null; category: string | null; sources: string[];
+  provenance: string | null; transport: string | null; target: string | null; digest_pinned: boolean | null;
+  reference: string | null; path: string | null;
+};
+export type SupplyChainEdge = { source: string; target: string; type: string; location: ScanLocation };
+export type SupplyChainFinding = {
+  id: string; rule_id: string; severity: "critical" | "high" | "medium" | "low" | "info";
+  title: string; explanation: string; component_id: string | null; location: ScanLocation;
+  evidence: Record<string, string | number | boolean>; confidence: string; limitations: string; remediation: string;
+};
+export type RuntimeCorrelation = {
+  component_id: string; run_id: string; span_id: string; span_name: string; span_status: string;
+  matching_method: string; confidence: string; evidence_attribute: string; evidence_value: string;
+};
+export type SupplyChainResponse = {
+  report_state: "ready" | "missing"; schema: string | null; scanner_version: string | null;
+  scanned_at: string | null; scan_fingerprint: string | null; repository_name: string | null;
+  summary: { files_examined: number; source_files_with_evidence: number; node_count: number; edge_count: number;
+    finding_count: number; findings_by_severity: Record<string, number> } | null;
+  supported_sources: string[]; unsupported: ScanDiagnostic[]; parse_errors: ScanDiagnostic[]; skipped: ScanDiagnostic[];
+  nodes: SupplyChainNode[]; edges: SupplyChainEdge[]; findings: SupplyChainFinding[];
+  runtime_correlations: RuntimeCorrelation[]; ambiguous_component_ids: string[]; correlation_truncated: boolean;
+  runtime_relationship_status: string; runtime_relationship_note: string; limitations: string[]; truncated: boolean;
+};

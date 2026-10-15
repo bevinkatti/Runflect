@@ -17,6 +17,7 @@ from .policy_files import PolicyFileError, PolicyStore, evaluate_scenarios, read
 from .bench.runner import BenchInfrastructureError, run_benchmark
 from .bench.report import serialize_report
 from .bench.schema import BenchSuiteError, load_suite
+from .supply_chain import ScanError, scan_repository, write_report
 
 
 def _connect(path: str | None):
@@ -226,6 +227,38 @@ def _bench_run(args: argparse.Namespace) -> int:
     return 0 if passed else 1
 
 
+def _supply_chain_scan(args: argparse.Namespace) -> int:
+    try:
+        report = scan_repository(args.repository)
+        if args.output:
+            write_report(report, args.output)
+    except ScanError as error:
+        print(f"supply-chain scan failed: {error}", file=sys.stderr)
+        return 2
+    except OSError:
+        print("supply-chain report could not be read or written", file=sys.stderr)
+        return 3
+
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+    else:
+        summary = report["summary"]
+        print(f"Runflect Supply Chain {report['scanner_version']} | {report['repository']['name']}")
+        print(f"files={summary['files_examined']} nodes={summary['node_count']} edges={summary['edge_count']} findings={summary['finding_count']}")
+        for finding in report["findings"]:
+            location = finding["location"]
+            line = f":{location['line']}" if location["line"] else ""
+            print(f"{finding['severity'].upper():8} {finding['rule_id']} {location['path']}{line}: {finding['title']}")
+        if args.output:
+            print("Full report written.")
+        if report["coverage"]["parse_errors"] or report["coverage"]["unsupported"]:
+            print(f"coverage: {len(report['coverage']['parse_errors'])} parse errors, {len(report['coverage']['unsupported'])} unsupported items")
+
+    ranks = {"none": 99, "info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+    minimum = ranks[args.fail_on]
+    return 1 if any(ranks[finding["severity"]] >= minimum for finding in report["findings"]) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="runflect", description="Inspect locally recorded agent executions")
     parser.add_argument("--db", help="SQLite database path (defaults to ~/.runflect/traces.sqlite3)")
@@ -279,6 +312,15 @@ def main(argv: list[str] | None = None) -> int:
                                   help="Run the suite in this many fresh processes and retain each report (1 by default)")
     bench_run_parser.add_argument("--_single-process", action="store_true", help=argparse.SUPPRESS)
     bench_run_parser.set_defaults(handler=_bench_run)
+    supply_chain_parser = subparsers.add_parser("supply-chain", help="Inventory a repository and report explainable local findings")
+    supply_chain_subparsers = supply_chain_parser.add_subparsers(dest="supply_chain_command", required=True)
+    scan_parser = supply_chain_subparsers.add_parser("scan", help="Scan one explicit repository path without network access")
+    scan_parser.add_argument("repository", help="Repository directory to inspect")
+    scan_parser.add_argument("--output", help="Write a runflect-supply-chain-report/v1 JSON report")
+    scan_parser.add_argument("--json", action="store_true", help="Write the complete report as JSON to stdout")
+    scan_parser.add_argument("--fail-on", choices=("none", "low", "medium", "high", "critical"), default="none",
+                             help="Exit 1 when a finding at or above this severity exists; default: none")
+    scan_parser.set_defaults(handler=_supply_chain_scan)
     args = parser.parse_args(argv)
     if getattr(args, "limit", 1) < 1:
         parser.error("--limit must be at least 1")
@@ -292,6 +334,9 @@ def main(argv: list[str] | None = None) -> int:
     except BenchInfrastructureError as error:
         print(json.dumps({"error": "benchmark_infrastructure_failure", "message": str(error)}, ensure_ascii=True), file=sys.stderr)
         return 3
+    except ScanError:
+        print("supply-chain scan failed", file=sys.stderr)
+        return 2
     except (FileNotFoundError, OSError, PolicyFileError, sqlite3.Error) as error:
         if getattr(args, "json", False):
             print(json.dumps({"error": type(error).__name__, "message": str(error)}, ensure_ascii=False), file=sys.stderr)

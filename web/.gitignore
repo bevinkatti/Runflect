@@ -2,4 +2,8 @@ node_modules/
 .next/
 out/
 *.tsbuildinfo
+.playwright/
+test-results/
+playwright-report/
+debug.log
 .env*.local

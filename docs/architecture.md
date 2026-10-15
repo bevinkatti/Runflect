@@ -75,8 +75,25 @@ Only explicitly supplied input and output values are captured. Common secret-lik
 
 The LangGraph adapter is more conservative: it omits input and output payloads unless `capture_inputs=True` or `capture_outputs=True` is passed to `invoke()` or `ainvoke()`. When enabled, captured mappings still pass through the core redactor. Arbitrary string values and exception messages may contain secrets that key-based redaction cannot identify; the adapter therefore omits exception messages and users should review payloads before enabling capture. The deterministic sync, async, and policy examples can be run with `python examples/langgraph_quickstart.py`, `python examples/langgraph_async_quickstart.py`, and `python examples/policy_quickstart.py`; run tests with `python -m unittest discover -s tests -v`.
 
+## Local repository inventory
+
+`runflect supply-chain scan PATH` explicitly scans one repository using the
+bounded parsers and deterministic rules in `runflect.supply_chain`. It emits a
+versioned JSON report, source locations, graph edges, coverage diagnostics, and
+static findings. The optional local API reads a configured report at
+`/api/supply-chain`; the Supply Chain page presents those report facts.
+
+The scanner report itself keeps `runtime_relationships.status` unknown. An
+application can now opt in to a per-span `component_id`, using a node ID from
+the scanner report. The local API joins only exact, unique IDs recorded in
+`component.id`; the Supply Chain UI exposes those attributed spans with their
+supporting evidence. This records caller attribution, not causality, package
+installation, or dependency reachability. No tool-name, policy-event, or Bench
+matching is performed. See [`supply-chain.md`](supply-chain.md) for identity
+scope, duplicate handling, limits, and examples.
+
 ## Next milestones
 
 1. Add reliable provider/model callback instrumentation and extend lifecycle coverage for streaming and checkpoint resume.
 2. Expand Bench to cover new instrumentation modes and runtime integrations as evidence becomes available.
-3. Add trace visualization, with demo data explicitly labeled.
+3. Explore deterministic source-to-run matching only if future instrumentation can provide evidence stronger than names or repository proximity.

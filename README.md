@@ -24,7 +24,8 @@ Record how your agent executes. Control which tool calls are allowed. Test polic
 - **Policy lifecycle:** strict JSON policies can be validated, imported as immutable revisions, activated explicitly, and evaluated against offline scenarios without running tools.
 - **Runflect Bench v0.1:** a deterministic local suite compares baseline, policy-enforced, and recorded-and-enforced fixture runs. Its functional cases are repeatable; timing measurements are host-specific observations.
 - **OpenTelemetry export:** completed traces can be explicitly exported through an OpenTelemetry `SpanExporter` supplied by the application.
-- **Local web interface:** a read-only dashboard, run explorer, policy history, and Bench report viewer read local Runflect data.
+- **Repository inventory:** an explicit local scan builds a versioned dependency/configuration evidence graph and reports bounded static findings.
+- **Local web interface:** a read-only dashboard, run explorer, policy history, Bench viewer, and Supply Chain view read configured local reports.
 
 ## Who is it for?
 
@@ -42,6 +43,7 @@ Agent observability, tool permissions, and evaluation are often treated as separ
 - **Understand execution:** inspect recorded runs and nested spans instead of reconstructing every failure from scattered logs.
 - **Control tool access:** apply explicit policy decisions at wrapped tool-call boundaries and retain policy audit records.
 - **Evaluate before activation:** test policy revisions against deterministic scenarios without executing the underlying tools.
+- **Inspect declared dependencies:** scan supported manifests and configuration files, with each reported pattern tied to a source location.
 - **Keep evidence accessible:** inspect local traces and benchmark reports through the CLI or optional web interface.
 
 The goal is to make agent behavior easier to investigate and tool policies easier to review—not to claim that every failure or attack can be prevented.
@@ -61,9 +63,12 @@ flowchart LR
     Policy[Policy file and scenarios] --> Offline[Offline policy evaluation]
     Offline --> DB
     Bench[Runflect Bench fixtures] --> BenchReport[Versioned JSON report]
+    Repo[Explicit repository path] --> Scanner[Local static scanner]
+    Scanner --> ScanReport[Versioned inventory and findings]
     DB --> CLI[Runflect CLI]
     DB --> API[Optional read-only local API]
     BenchReport --> API
+    ScanReport --> API
     API --> Web[Optional local web interface]
     DB --> OTel[Explicit OpenTelemetry export]
 ```
@@ -131,6 +136,18 @@ runflect bench run --output .runflect/bench-report.json
 
 The report contains scenario outcomes, metric numerators and denominators, runtime information, and host-specific timing samples. Read the [Bench report schema](docs/bench-report-v1.md) before consuming the JSON programmatically. Baseline policy bypasses are an explicit comparison control, not an enforced configuration.
 
+### Local repository scan
+
+Scan one repository explicitly and write a versioned inventory/findings report:
+
+```powershell
+New-Item -ItemType Directory -Force .runflect | Out-Null
+runflect supply-chain scan . --output .runflect/supply-chain-report.json
+runflect supply-chain scan . --fail-on high
+```
+
+The scanner reads supported Python/npm dependency files, selected Docker and GitHub Actions configuration, MCP server declarations, and literal Python model references. Findings cover specific static patterns such as non-exact dependency declarations or mutable action refs. It does not query advisories, declare packages vulnerable, verify provenance, or execute code. Coverage, unsupported formats, parse errors, evidence, and limitations are included in the report. See the [scanner guide](docs/supply-chain.md) for its exact scope and Python 3.10 TOML extra.
+
 ### OpenTelemetry
 
 Install the optional API and SDK dependencies with `python -m pip install -e ".[opentelemetry]"`, then call `runflect.integrations.opentelemetry.export_trace(run_id, exporter, db_path=...)` with an exporter configured by your application. Export is explicit and uses already-recorded completed traces. See [OpenTelemetry export](docs/opentelemetry.md) for the mapping, privacy behavior, and failure limits.
@@ -144,6 +161,7 @@ python -m pip install -e ".[web]"
 New-Item -ItemType Directory -Force .runflect | Out-Null
 $env:RUNFLECT_DB = (Join-Path (Get-Location) ".runflect\traces.sqlite3")
 $env:RUNFLECT_BENCH_REPORT = (Join-Path (Get-Location) ".runflect\bench-report.json")
+$env:RUNFLECT_SUPPLY_CHAIN_REPORT = (Join-Path (Get-Location) ".runflect\supply-chain-report.json")
 runflect-web-api
 ```
 
@@ -156,7 +174,7 @@ $env:NEXT_PUBLIC_RUNFLECT_API_URL = "http://127.0.0.1:8765"
 npm run dev -- --hostname 127.0.0.1
 ```
 
-Open `http://127.0.0.1:3000`; the landing page is at `/` and the dashboard at `/dashboard`. Generate the Bench report with the command above if you want it shown. The API binds to loopback, allows only configured localhost browser origins, serves GET requests only, and does not execute tools or modify policies. It reads local Runflect data; it is not a hosted service. See the [web guide](docs/web.md) for details and limitations.
+Open `http://127.0.0.1:3000`; the landing page is at `/` and the dashboard at `/dashboard`. Generate the Bench report and repository scan with the commands above if you want those views populated. The API binds to loopback, allows only configured localhost browser origins, serves GET requests only, and does not execute tools or modify policies. It reads local Runflect data; it is not a hosted service. See the [web guide](docs/web.md) and [scanner guide](docs/supply-chain.md) for details and limitations.
 
 ## Example developer workflow
 
@@ -164,9 +182,10 @@ Open `http://127.0.0.1:3000`; the landing page is at `/` and the dashboard at `/
 2. Add a `ToolGuard` around calls that need policy checks, as shown in `examples/policy_quickstart.py`.
 3. Store and evaluate a policy revision with `runflect policy import` and `runflect policy evaluate`; review it before explicitly activating it.
 4. Run `runflect bench run --output .runflect/bench-report.json` to compare the bundled local fixtures under baseline and enforcement configurations.
-5. Optionally inspect local traces in the web app or export a completed trace to your configured OpenTelemetry exporter.
+5. Run `runflect supply-chain scan . --output .runflect/supply-chain-report.json` to inspect supported repository evidence.
+6. Optionally inspect local traces and reports in the web app or export a completed trace to your configured OpenTelemetry exporter. Static findings are not automatically linked to a runtime trace or scenario; that relationship remains unknown unless an application records an explicit stable identifier.
 
-The CLI supports trace listing and inspection, policy file and history operations, and Bench. Run `runflect --help`, `runflect policy --help`, or `runflect bench --help` for command options.
+The CLI supports trace listing and inspection, policy file and history operations, Bench, and `runflect supply-chain scan`. Run `runflect --help`, `runflect policy --help`, `runflect bench --help`, or `runflect supply-chain --help` for command options.
 
 ## Security and privacy
 
@@ -176,14 +195,15 @@ The CLI supports trace listing and inspection, policy file and history operation
 - `ToolGuard` enforces policy only for calls made through its wrapper. Direct calls can bypass it. A pre-execution policy audit failure blocks a guarded tool, but a later audit or trace write failure cannot undo an external side effect. Runflect does not automatically retry tool executions.
 - SQLite is local storage, not encryption or a tamper-proof ledger. Protect the database with host filesystem controls. The approval authority is in-process and is not a distributed approval service.
 - The web API is a local read-only convenience with loopback and Host/CORS checks, not a complete security boundary. OpenTelemetry export is explicitly invoked, and exported data leaves the local database boundary.
+- The repository scanner reads only recognized, bounded local files and does not execute code or download advisories. It omits MCP arguments/environment values and URL paths/query strings, but literal model identifiers and declared package names are included as inventory evidence. Review the report before sharing it.
 
 Runflect is not a sandbox, does not prevent arbitrary code from bypassing wrappers, and does not guarantee secure agent behavior. See [architecture and guarantee boundaries](docs/architecture.md#boundaries-and-failure-behavior) and the [release checklist](docs/release-checklist.md#guarantee-boundaries).
 
 ## Current status and limitations
 
-Runflect is an early-stage developer preview. The repository currently implements local Python recording and CLI inspection, sync/async LangGraph callbacks, tool policy enforcement and audit records, immutable policy history and offline scenario evaluation, Bench v0.1, explicit OpenTelemetry export, and a local read-only web interface.
+Runflect is an early-stage developer preview. The repository currently implements local Python recording and CLI inspection, sync/async LangGraph callbacks, tool policy enforcement and audit records, immutable policy history and offline scenario evaluation, Bench v0.1, explicit OpenTelemetry export, a local read-only web interface, and a bounded static repository scanner with a JSON report and UI view.
 
-It does not currently provide provider/model instrumentation, token streaming traces, cross-process checkpoint resume, policy argument constraints, distributed or durable approvals, remote ingestion, multi-user hosting, encryption, retention management, or tamper-proof audit storage. LangGraph callback coverage is limited to observed lifecycle events. Bench timing results depend on the host and workload; they are not performance guarantees. Future work may expand provider and streaming coverage, Bench integrations, and trace views; those are not capabilities to rely on today.
+It does not currently provide provider/model runtime instrumentation, token streaming traces, cross-process checkpoint resume, policy argument constraints, distributed or durable approvals, remote ingestion, multi-user hosting, encryption, retention management, tamper-proof audit storage, known-vulnerability advisory matching, full SBOM coverage, or model provenance verification. Static repository inventory is not correlated to execution traces, tool calls, or evaluation scenarios; the relationship is reported as unknown rather than inferred. LangGraph callback coverage is limited to observed lifecycle events. Bench timing results depend on the host and workload; they are not performance guarantees. Scanner rules are limited static checks and do not determine exploitability. These features are not capabilities to rely on today.
 
 ## Development and testing
 
@@ -209,6 +229,7 @@ Further project documentation:
 - [Architecture and boundaries](docs/architecture.md)
 - [Bench report schema](docs/bench-report-v1.md)
 - [OpenTelemetry export](docs/opentelemetry.md)
+- [Local repository scan](docs/supply-chain.md)
 - [Local web interface](docs/web.md)
 - [Release readiness checklist](docs/release-checklist.md)
 

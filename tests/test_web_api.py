@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sqlite3
@@ -157,6 +158,179 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(body["scenario_results"][0]["scenario_id"], "allow-one")
         self.assertNotIn("arguments", json.dumps(body))
         self.assertNotIn("DO_NOT_EXPORT", json.dumps(body))
+
+    def test_supply_chain_report_is_allowlisted_and_marks_runtime_links_unknown(self):
+        from runflect.supply_chain import scan_repository, write_report
+
+        (self.root / "requirements.txt").write_text("requests>=2\n", encoding="utf-8")
+        report_path = self.root / "scan.json"
+        write_report(scan_repository(self.root), report_path)
+        client = TestClient(create_app(
+            self.db, supply_chain_report_path=report_path,
+            allowed_hosts=("testserver",), allowed_origins=(),
+        ))
+        response = client.get("/api/supply-chain")
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["report_state"], "ready")
+        self.assertEqual(body["schema"], "runflect-supply-chain-report/v1")
+        self.assertEqual(body["runtime_relationship_status"], "unknown")
+        self.assertEqual(body["findings"][0]["location"]["path"], "requirements.txt")
+        self.assertEqual(body["findings"][0]["rule_id"], "dependency.not_exactly_pinned")
+        self.assertEqual(body["runtime_correlations"], [])
+        self.assertNotIn(str(self.root), response.text)
+
+    def test_supply_chain_matches_only_explicit_component_ids_and_exposes_safe_evidence(self):
+        from runflect.supply_chain import scan_repository, write_report
+
+        (self.root / "requirements.txt").write_text("requests>=2\n", encoding="utf-8")
+        report_path = self.root / "scan.json"
+        write_report(scan_repository(self.root), report_path)
+        component_id = "pkg:pypi/requests@declared"
+        guard = ToolGuard(ToolPolicy(
+            policy_id="requests-policy", version="1", allowed_tools={"requests"}, default_deny=True,
+        ), db_path=self.db)
+        safe_tool = guard.wrap("requests", lambda: "done")
+        with run("safe-run", self.db) as execution:
+            run_id = execution.run_id
+            with policy_audit_context(execution):
+                with execution.span(
+                    "http-client", component_id=component_id,
+                    input={"password": "PRIVATE_INPUT_CREDENTIAL"},
+                    attributes={"tool.name": "requests"},
+                ):
+                    safe_tool()
+                # A matching tool name without component evidence stays unmatched.
+                with execution.span("same-tool", attributes={"tool.name": "requests"}):
+                    safe_tool()
+        client = TestClient(create_app(
+            self.db, supply_chain_report_path=report_path,
+            allowed_hosts=("testserver",), allowed_origins=(),
+        ))
+        response = client.get("/api/supply-chain")
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["runtime_relationship_status"], "explicit_attribution")
+        self.assertEqual(len(body["runtime_correlations"]), 1)
+        match = body["runtime_correlations"][0]
+        self.assertEqual(match["component_id"], component_id)
+        self.assertEqual(match["run_id"], run_id)
+        self.assertEqual(match["matching_method"], "explicit_component_id")
+        self.assertEqual(match["confidence"], "explicit")
+        self.assertEqual(match["evidence_attribute"], "component.id")
+        self.assertEqual(body["findings"][0]["component_id"], match["component_id"])
+        self.assertEqual(len(body["runtime_correlations"]), 1)
+        self.assertNotIn("PRIVATE_INPUT_CREDENTIAL", response.text)
+        self.assertNotIn("tool.name", response.text)
+        self.assertNotIn("policy_id", response.text)
+        self.assertNotIn("approval_supplied", response.text)
+
+    def test_duplicate_component_ids_are_ambiguous_and_never_linked(self):
+        from runflect.supply_chain import scan_repository
+
+        (self.root / "requirements.txt").write_text("requests>=2\n", encoding="utf-8")
+        report = scan_repository(self.root)
+        component_id = "pkg:pypi/requests@declared"
+        duplicate = next(node for node in report["nodes"] if node["id"] == component_id).copy()
+        duplicate["name"] = "different meaning"
+        report["nodes"].append(duplicate)
+        report_path = self.root / "ambiguous.json"
+        report_path.write_text(json.dumps(report), encoding="utf-8")
+        with run("ambiguous", self.db) as execution:
+            with execution.span("attributed", component_id=component_id):
+                pass
+        client = TestClient(create_app(
+            self.db, supply_chain_report_path=report_path,
+            allowed_hosts=("testserver",), allowed_origins=(),
+        ))
+        body = client.get("/api/supply-chain").json()
+        self.assertEqual(body["runtime_relationship_status"], "unknown")
+        self.assertEqual(body["runtime_correlations"], [])
+        self.assertIn(component_id, body["ambiguous_component_ids"])
+
+    def test_failed_and_cancelled_attributions_show_status_without_error_text(self):
+        from runflect.supply_chain import scan_repository
+
+        (self.root / "requirements.txt").write_text("requests>=2\n", encoding="utf-8")
+        report_path = self.root / "scan.json"
+        report_path.write_text(json.dumps(scan_repository(self.root)), encoding="utf-8")
+        component_id = "pkg:pypi/requests@declared"
+        with run("terminal-statuses", self.db) as execution:
+            with self.assertRaises(RuntimeError):
+                with execution.span("failed-call", component_id=component_id):
+                    raise RuntimeError("api_key=PRIVATE_RUNTIME_CREDENTIAL")
+            with self.assertRaises(asyncio.CancelledError):
+                with execution.span("cancelled-call", component_id=component_id):
+                    raise asyncio.CancelledError()
+        client = TestClient(create_app(
+            self.db, supply_chain_report_path=report_path,
+            allowed_hosts=("testserver",), allowed_origins=(),
+        ))
+        body = client.get("/api/supply-chain").json()
+        self.assertEqual({item["span_status"] for item in body["runtime_correlations"]}, {"error", "cancelled"})
+        self.assertNotIn("PRIVATE_RUNTIME_CREDENTIAL", json.dumps(body))
+
+    def test_malformed_and_old_trace_metadata_remain_unmatched(self):
+        from runflect.supply_chain import scan_repository
+
+        (self.root / "requirements.txt").write_text("requests>=2\n", encoding="utf-8")
+        report_path = self.root / "scan.json"
+        report_path.write_text(json.dumps(scan_repository(self.root)), encoding="utf-8")
+        with run("trace", self.db) as execution:
+            with execution.span("legacy"):
+                pass
+            with execution.span("malformed"):
+                pass
+        connection = sqlite3.connect(self.db)
+        try:
+            connection.execute("UPDATE spans SET attributes_json=NULL,schema_version=1 WHERE name='legacy'")
+            connection.execute("UPDATE spans SET attributes_json=? WHERE name='malformed'", ("{malformed",))
+            connection.commit()
+        finally:
+            connection.close()
+        client = TestClient(create_app(
+            self.db, supply_chain_report_path=report_path,
+            allowed_hosts=("testserver",), allowed_origins=(),
+        ))
+        body = client.get("/api/supply-chain").json()
+        self.assertEqual(body["runtime_relationship_status"], "unknown")
+        self.assertEqual(body["runtime_correlations"], [])
+
+    def test_supply_chain_malformed_report_returns_generic_error_without_paths(self):
+        report_path = self.root / "bad-scan.json"
+        report_path.write_text(json.dumps({"schema": "wrong", "token": "PRIVATE_SCAN_TOKEN"}), encoding="utf-8")
+        client = TestClient(create_app(
+            self.db, supply_chain_report_path=report_path,
+            allowed_hosts=("testserver",), allowed_origins=(),
+        ))
+        response = client.get("/api/supply-chain")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["detail"]["code"], "supply_chain_report_invalid")
+        self.assertNotIn("PRIVATE_SCAN_TOKEN", response.text)
+        self.assertNotIn(str(report_path), response.text)
+
+    def test_supply_chain_response_filters_paths_and_unapproved_fields(self):
+        from runflect.supply_chain import scan_repository
+
+        (self.root / "requirements.txt").write_text("requests>=2\n", encoding="utf-8")
+        report = scan_repository(self.root)
+        report["nodes"][0]["sources"] = ["../private.txt"]
+        report["findings"][0]["location"]["path"] = "C:/Users/private/source.py"
+        report["findings"][0]["evidence"]["secret"] = "PRIVATE_SCAN_VALUE"
+        report["_private_extension"] = "PRIVATE_UNKNOWN_FIELD"
+        report_path = self.root / "scan-filter-test.json"
+        report_path.write_text(json.dumps(report), encoding="utf-8")
+        client = TestClient(create_app(
+            self.db, supply_chain_report_path=report_path,
+            allowed_hosts=("testserver",), allowed_origins=(),
+        ))
+        response = client.get("/api/supply-chain")
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertNotIn("C:/Users", response.text)
+        self.assertNotIn("../private", response.text)
+        self.assertNotIn("PRIVATE_SCAN_VALUE", response.text)
+        self.assertNotIn("PRIVATE_UNKNOWN_FIELD", response.text)
 
 
 if __name__ == "__main__":

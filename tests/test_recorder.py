@@ -95,6 +95,7 @@ class RecorderTests(unittest.TestCase):
                 attributes={
                     "operation.type": "tool",
                     "tool.name": "local",
+                    "component.id": "file:../unsafe",
                     "raw.prompt": "must not persist",
                     "tool.call_id": ["malformed"],
                     "framework.version": "x" * 257,
@@ -107,9 +108,27 @@ class RecorderTests(unittest.TestCase):
         self.assertEqual(attributes["operation.type"], "tool")
         self.assertEqual(attributes["tool.call_id"], "call-1")
         self.assertNotIn("raw.prompt", attributes)
+        self.assertNotIn("component.id", attributes)
         self.assertNotIn("framework.version", attributes)
         self.assertNotIn("model.name", attributes)
         self.assertIn("visible-marker", row["input_json"])
+
+    def test_explicit_component_attribution_is_optional_and_validated(self):
+        with run("attributed", self.db) as execution:
+            with execution.span("source-operation", component_id="file:src/agent.py"):
+                pass
+            with execution.span("unattributed-operation"):
+                pass
+        rows = {row["name"]: row for row in self.rows()}
+        self.assertEqual(json.loads(rows["source-operation"]["attributes_json"])["component.id"], "file:src/agent.py")
+        self.assertNotIn("component.id", json.loads(rows["unattributed-operation"]["attributes_json"]))
+        with run("invalid-attribution", self.db) as execution:
+            with self.assertRaises(ValueError):
+                execution.span("invalid", component_id="../unsafe")
+            with self.assertRaises(ValueError):
+                execution.span("credential", component_id="pkg:pypi/api_key=secret")
+            with self.assertRaises(ValueError):
+                execution.span("credential-path", component_id="file:src/private-key.txt")
 
     def test_v1_database_migrates_and_preserves_existing_trace(self):
         connection = sqlite3.connect(self.db)

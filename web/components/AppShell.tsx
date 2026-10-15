@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, BarChart3, ChevronDown, Command, Menu, ShieldCheck, X } from "lucide-react";
+import { Activity, BarChart3, ChevronDown, Command, Menu, PackageSearch, ShieldCheck, X } from "lucide-react";
 import { useState } from "react";
 import { Brand } from "@/components/Brand";
 
@@ -11,6 +11,7 @@ const items = [
   { href: "/runs", label: "Runs", icon: Command },
   { href: "/policies", label: "Policies", icon: ShieldCheck },
   { href: "/bench", label: "Bench", icon: BarChart3 },
+  { href: "/supply-chain", label: "Supply Chain", icon: PackageSearch },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
