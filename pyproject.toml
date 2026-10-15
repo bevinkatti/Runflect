@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "runflect-ai"
+version = "0.1.0"
+description = "Local-first evidence capture for AI agent executions"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Runflect contributors" }]
+dependencies = []
+
+[project.optional-dependencies]
+langgraph = ["langgraph>=1.2.14,<2.0"]
+opentelemetry = ["opentelemetry-api>=1.27,<2.0", "opentelemetry-sdk>=1.27,<2.0"]
+web = ["fastapi>=0.115,<1.0", "uvicorn>=0.30,<1.0"]
+
+[project.scripts]
+runflect = "runflect.cli:main"
+runflect-web-api = "runflect.web_cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+runflect = ["bench/suites/*.json"]

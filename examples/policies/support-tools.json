@@ -1,0 +1,9 @@
+{
+  "policy_id": "support-tools",
+  "version": "1.0.0",
+  "default_deny": true,
+  "allowed_tools": ["lookup_order"],
+  "denied_tools": ["delete_account"],
+  "approval_required_tools": ["issue_refund"],
+  "change_summary": "Initial local support policy example"
+}

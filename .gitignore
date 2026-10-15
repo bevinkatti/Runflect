@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+.m9-venv-*/
+.release-venv/
+
+# Python build artifacts
+build/
+dist/
+wheels/
+pip-wheel-metadata/
+
+# Local Runflect data (traces, databases, reports)
+.runflect/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Frontend dependencies and build output
+node_modules/
+.next/
+out/
+.turbo/
+*.tsbuildinfo
+
+# Test and coverage artifacts
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# IDE and operating system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local development artifacts
+.m9-artifacts/

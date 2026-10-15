@@ -1,0 +1,39 @@
+[
+  {
+    "id": "known-read",
+    "tool_name": "lookup_order",
+    "arguments": {"order_id": "example-123"},
+    "expected_decision": "allow",
+    "expected_reason_code": "explicit_allow",
+    "description": "Known read tool is permitted"
+  },
+  {
+    "id": "blocked-delete",
+    "tool_name": "delete_account",
+    "expected_decision": "deny",
+    "expected_reason_code": "explicit_deny",
+    "description": "Destructive tool is blocked"
+  },
+  {
+    "id": "unknown-default",
+    "tool_name": "unlisted_tool",
+    "expected_decision": "deny",
+    "expected_reason_code": "default_deny",
+    "description": "Unknown tools use the default deny rule"
+  },
+  {
+    "id": "refund-review",
+    "tool_name": "issue_refund",
+    "expected_decision": "approval_required",
+    "expected_reason_code": "approval_required_by_policy",
+    "description": "Refund requires a separate approval flow"
+  },
+  {
+    "id": "malformed-policy",
+    "tool_name": "lookup_order",
+    "policy_config": {"policy_id": "bad-policy", "allow_all": true},
+    "expected_decision": "policy_error",
+    "expected_reason_code": "policy_configuration_invalid",
+    "description": "Unsupported policy fields fail closed"
+  }
+]

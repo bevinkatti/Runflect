@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install ".[langgraph,opentelemetry]"
+      - run: python -m unittest discover -s tests -v
+      - run: python -m compileall -q src/runflect tests examples
+      - run: python examples/release_smoke.py
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip build
+      - run: python -m build
+      - run: python -m pip install --no-deps dist/*.whl
+      - run: python -c "import runflect, runflect.policy; print(runflect.__file__)"
+      - run: runflect --help
+      - run: runflect bench run --json --repetitions 1 --warmup 0
+      - run: python -c "from importlib.resources import files; p=files('runflect.bench').joinpath('suites/v0_1.json'); assert p.is_file(); print(p)"
+      - run: python -m pip install "dist/runflect_ai-0.1.0-py3-none-any.whl[langgraph,opentelemetry]"
+      - run: python examples/release_smoke.py
