@@ -15,7 +15,7 @@ Record execution traces, control tool access through explicit policies, evaluate
 
 [Quickstart](#quickstart) · [Features](#what-runflect-provides) · [CLI](#cli-20) · [Architecture](docs/architecture.md) · [Local dashboard](docs/web.md)
 
-> **Project status:** Runflect is an early-stage developer preview. The distribution name is `runflect`, but public PyPI installation is not yet available. Install from a source checkout using the instructions below.
+> **Project status:** Runflect is an early-stage developer preview, published on PyPI as `runflect` version `0.1.0`. The core package supports Python 3.10 or newer and has no required runtime dependencies.
 
 > **Important:** Runflect provides observability and policy enforcement at instrumented boundaries. It does not reveal hidden model reasoning, guarantee agent security, or automatically explain every failure.
 
@@ -96,6 +96,8 @@ See the [CLI 2.0 guide](docs/cli-v2.md) for command behavior, output formats, ex
 
 Agent observability, tool permissions, and evaluation are often treated as separate concerns. Runflect brings them together around explicit execution evidence.
 
+**We're different because Runflect connects guarded tool outcomes to local execution traces and policy-audit records, then lets you evaluate policy changes offline before explicitly activating them.**
+
 ### 1. Understand execution
 
 Record application-defined runs and nested spans. Inspect timing, statuses, relationships, and safe metadata instead of reconstructing every failure from scattered logs.
@@ -166,14 +168,14 @@ Runflect is local-first. The core does not require a hosted control plane, exter
 
 The core supports Python 3.10 or newer and has no mandatory runtime dependencies.
 
-The package is not yet available from the public PyPI index. Install from the source checkout.
+Install the published core package from PyPI:
 
 ### 1. Install Runflect
 
-From the repository root:
+Install the published package:
 
 ```powershell
-python -m pip install -e .
+python -m pip install runflect
 ```
 
 Verify the CLI:
@@ -191,9 +193,11 @@ python -m runflect --help
 
 ### 2. Record your first execution
 
-Run the bundled deterministic example:
+The example scripts are in the source repository. Clone it and run the example from its root:
 
 ```powershell
+git clone https://github.com/bevinkatti/Runflect.git
+Set-Location Runflect
 python examples/quickstart.py
 ```
 
@@ -246,7 +250,7 @@ Runflect provides optional synchronous and asynchronous LangGraph adapters.
 Install the integration:
 
 ```powershell
-python -m pip install -e ".[langgraph]"
+python -m pip install "runflect[langgraph]"
 ```
 
 Run the example:
@@ -445,7 +449,7 @@ Runflect supports explicit export of completed recorded traces through an OpenTe
 Install the optional dependencies:
 
 ```powershell
-python -m pip install -e ".[opentelemetry]"
+python -m pip install "runflect[opentelemetry]"
 ```
 
 Then call the export function:
@@ -476,7 +480,7 @@ The web app uses Next.js 16 and requires Node.js 20.9 or newer. The Python API i
 From the repository root:
 
 ```powershell
-python -m pip install -e ".[web,supply-chain]"
+python -m pip install "runflect[web,supply-chain]"
 
 New-Item -ItemType Directory -Force .runflect | Out-Null
 
@@ -539,7 +543,7 @@ See the [web guide](docs/web.md), [Supply Chain guide](docs/supply-chain.md), an
 Install the LangGraph extra as well:
 
 ```powershell
-python -m pip install -e ".[langgraph,web,supply-chain]"
+python -m pip install "runflect[langgraph,web,supply-chain]"
 ```
 
 With `RUNFLECT_DB` pointing to the same local database, run:
@@ -614,7 +618,7 @@ The following limitations remain important:
 - **Supply chain:** The scanner does not provide complete SBOM coverage, known-vulnerability advisory matching, model provenance verification, or proven runtime dependency reachability.
 - **Hosting:** Remote ingestion, multi-user hosting, encryption, retention management, and tamper-proof audit storage are unavailable.
 - **Benchmarking:** Functional scenarios are deterministic within their fixtures. Timing measurements depend on the host and workload and are not performance guarantees.
-- **Distribution:** The package has not yet been published to public PyPI. Source-checkout installation is the supported installation path for now.
+- **Distribution:** Version `0.1.0` is published on PyPI as `runflect`. Source examples and development tools remain in the repository checkout.
 
 These are known product boundaries, not capabilities to rely on today.
 
@@ -685,4 +689,4 @@ npm run test:e2e
 
 Runflect is under active development. Please review the repository's current contribution guidance and license before contributing, reusing, or distributing the code.
 
-The repository checkout used to prepare this README did not contain a `LICENSE` file or a contribution guide. Add the intended license and contribution instructions before making public release claims.
+The repository checkout used to prepare this README did not contain a `LICENSE` file or a contribution guide. The project owner should add the intended license and contribution instructions before inviting contributions or third-party reuse.
