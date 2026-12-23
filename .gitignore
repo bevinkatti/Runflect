@@ -12,6 +12,7 @@ venv/
 # Python build artifacts
 build/
 dist/
+release-dist/
 wheels/
 pip-wheel-metadata/
 

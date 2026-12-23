@@ -32,6 +32,10 @@ class WebApiTests(unittest.TestCase):
         self.db = self.root / "local.sqlite3"
         self.app = create_app(
             self.db,
+            bench_report_path=self.root / "missing-bench-report.json",
+            bench_comparison_path=self.root / "missing-bench-comparison.json",
+            supply_chain_report_path=self.root / "missing-supply-chain-report.json",
+            security_report_path=self.root / "missing-security-report.json",
             allowed_hosts=("testserver",),
             allowed_origins=("http://localhost:3000",),
         )

@@ -1,4 +1,4 @@
-# Runflect Web v0.1
+# Runflect Web (v0.1.0)
 
 The `web/` project is an optional local interface for data already recorded by
 the Python SDK and explicit local reports. It includes a public landing page, an
@@ -202,7 +202,7 @@ On Python 3.10, install the `supply-chain` extra as well as the `web` extra so
 the scanner can parse TOML inputs. Python 3.11 and later use the standard
 library parser.
 
-There is no authentication in this local-only v0.1. Loopback binding, strict
+There is no authentication in this local-only release (`v0.1.0`). Loopback binding, strict
 Host validation, and exact CORS origins reduce accidental exposure and common
 DNS-rebinding access paths; they are not a substitute for isolation from other
 processes running as the same user. Do not bind this API to a LAN or public

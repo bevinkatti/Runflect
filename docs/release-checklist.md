@@ -10,10 +10,10 @@ The distribution is `runflect`; the import package and console command are also
 `runflect`. The core package has no runtime dependencies. Install only the
 features needed:
 
-These package-index commands apply after a release is published. PyPI returned
-HTTP 404 for both `runflect` and the former project name `runflect-ai` when
-checked on 2026-10-16. Until publication, install from a checkout using the
-editable commands in the README. Local wheel installation is verified below.
+These package-index commands apply after a release is published. PyPI
+publication for `runflect` `0.1.0` is currently pending. Until publication,
+install from a checkout using the editable commands in the README. Local wheel
+installation is verified below.
 
 ```sh
 python -m pip install runflect

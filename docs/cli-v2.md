@@ -1,18 +1,16 @@
-# Runflect CLI 2.0
+# Runflect CLI (v0.1.0)
 
 The CLI keeps the `runflect` import package and executable. The distribution
-metadata now uses the normalized name `runflect`. PyPI returned HTTP 404 for
-both `runflect` and the former metadata name `runflect-ai` on 2026-10-16. No
-distribution is published from this checkout, so `pip install runflect` is a
-future post-release command; clone the repository and install its root in
-editable mode for current use. No old distribution has been published, so no
-migration package or overlapping distributions are needed.
+metadata uses the normalized name `runflect` at version `0.1.0`. PyPI publication
+is still pending, so `pip install runflect` is a future post-release command;
+clone the repository and install its root in editable mode for current use. No
+old distribution has been published, so no migration package or overlapping
+distributions are needed.
 
 The rename changes only packaging metadata and install-extra hints. Existing
 Python imports, the `runflect` console script, SQLite schema, report schemas,
 command names, and established command exit codes remain in place. The
-project has no license file or named maintainer in the repository; license and
-maintainer metadata were not invented. Select those before publishing.
+repository includes an MIT `LICENSE` file (`Copyright (c) 2026 Abhishek Bevinkatti`).
 
 ## Design and global behavior
 

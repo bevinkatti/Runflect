@@ -46,4 +46,4 @@ The quickstart now demonstrates that attribution, and Playwright verifies the
 real example through the browser. The link is a caller assertion, not proof of
 dependency use or causality. Tool-name, policy, and benchmark inference remain
 unsupported; unmatched and ambiguous records stay unlinked. See
-`docs/capability-audit.md` for the current phase matrix and verification.
+`capability-audit.md` for the current phase matrix and verification.

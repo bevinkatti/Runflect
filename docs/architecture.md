@@ -55,7 +55,7 @@ These records rely on local SQLite integrity and filesystem protections. A user 
 
 `runflect.integrations.opentelemetry.export_trace()` explicitly exports one completed SQLite trace through a caller-supplied OpenTelemetry `SpanExporter`. Its API/SDK dependencies are an optional extra; neither import nor use of the core recorder requires them. Export uses stored span names, timestamps, duration, status, parent IDs, and the existing safe attribute allowlist. Inputs, outputs, error messages, policy records, and approvals are never loaded by this integration. It does not alter recorder writes, automatically instrument code, or retry executions. See [OpenTelemetry export details](opentelemetry.md) for ID mapping, filtering, deduplication scope, and partial-failure limitations.
 
-## Runflect Bench v0.1
+## Runflect Bench (v0.1.0)
 
 `runflect.bench` is a local comparison harness that composes the existing `ToolPolicy`, `PolicyStore`, `ToolGuard`, recorder, SQLite tables, and pure `evaluate_scenarios()` reference. Its bundled `runflect-bench-suite/v1` file adds benchmark-specific fields for harmless tool behavior, expected execution, approvals, repetitions, and revision selection; it is not a replacement for policy-evaluation scenarios. The suite has 24 stable cases, version `0.1.0`, and uses deterministic local fixtures only. Reference decisions are computed outside measured fixture latency; the baseline still calls the fixture directly without enforcement.
 

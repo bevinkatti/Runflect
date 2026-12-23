@@ -1,4 +1,4 @@
-# Security simulation v0.1
+# Security simulation (v0.1.0)
 
 Runflect's security simulator is an offline, deterministic fixture runner built
 on the existing `ToolGuard`, Run/Span recorder, SQLite policy audit, and local

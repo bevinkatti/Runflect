@@ -48,7 +48,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div className="sidebar-bottom">
           <Link href="/#install" onClick={() => setOpen(false)} className="side-link getting-started-link"><BookOpen size={16} strokeWidth={1.8} aria-hidden="true" /><span>Get started</span></Link>
           <div className="local-note"><span className="pulse-dot" /> Local API · loopback only</div>
-          <div className="sidebar-version"><span>RUNFLECT WEB</span><span>v0.1</span></div>
+          <div className="sidebar-version"><span>RUNFLECT WEB</span><span>v0.1.0</span></div>
         </div>
       </aside>
       {open && <button className="mobile-scrim" onClick={() => setOpen(false)} aria-label="Close navigation overlay" />}
