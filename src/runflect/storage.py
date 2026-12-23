@@ -16,11 +16,15 @@ _INITIALIZE_LOCK = threading.RLock()
 def connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path, timeout=10)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
-    connection.execute("PRAGMA busy_timeout = 10000")
-    with _INITIALIZE_LOCK:
-        initialize(connection)
+    try:
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA busy_timeout = 10000")
+        with _INITIALIZE_LOCK:
+            initialize(connection)
+    except BaseException:
+        connection.close()
+        raise
     return connection
 
 

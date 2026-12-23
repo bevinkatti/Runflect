@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gc
 import json
 import sqlite3
 import tempfile
@@ -95,9 +94,6 @@ class StorageTests(unittest.TestCase):
 
         with self.assertRaises(sqlite3.DatabaseError):
             storage.connect(db_path)
-        # storage.connect() currently leaks the open sqlite3.Connection on
-        # initialize() failure; collect so Windows releases the file handle.
-        gc.collect()
 
     def test_connection_context_rolls_back_on_error_and_closes(self) -> None:
         db_path = self.root / "rollback.sqlite3"

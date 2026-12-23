@@ -432,6 +432,14 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(response.json()["detail"]["code"], "database_unsupported")
         self.assertNotIn(str(self.db), response.text)
 
+    def test_locked_database_is_reported_as_busy_not_unsupported(self):
+        self.db.write_bytes(b"")
+        with patch("runflect.web_api.database.sqlite3.connect", side_effect=sqlite3.OperationalError("database is locked")):
+            response = self.client.get("/api/overview")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["detail"]["code"], "database_busy")
+        self.assertNotIn(str(self.db), response.text)
+
     def test_bench_mapping_is_allowlisted_and_labels_real_report(self):
         report = {
             "schema": "runflect-bench-report/v1", "benchmark_version": "0.1.0",

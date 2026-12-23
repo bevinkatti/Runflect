@@ -53,8 +53,8 @@ flowchart LR
 | `src/runflect/supply_chain.py` | Bounded static scanner for Python/npm, Docker, Actions, MCP, and models. |
 | `src/runflect/integrations/` | Optional LangGraph sync/async callbacks and OpenTelemetry export. |
 | `src/runflect/pricing.py` | Bounded model-cost observations from operator-supplied pricing configs. |
-| `src/runflect/cli.py` | Terminal homepage, run inspection, and policy/bench/security/scan commands. |
-| `src/runflect/web_api.py` | Loopback-only, read-only FastAPI backend over SQLite and local reports. |
+| `src/runflect/cli/` | Terminal homepage, run inspection, and policy/bench/security/scan commands. |
+| `src/runflect/web_api/` | Loopback-only, read-only FastAPI backend over SQLite and local reports. |
 | `web/` | Optional Next.js 16 dashboard for exploring traces, policies, and reports. |
 
 ---
