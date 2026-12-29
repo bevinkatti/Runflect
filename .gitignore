@@ -45,3 +45,5 @@ Thumbs.db
 
 # Local development artifacts
 .m9-artifacts/
+demo_research_assistant.local.py
+live-integration-guide.md
